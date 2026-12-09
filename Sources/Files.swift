@@ -119,6 +119,7 @@ private struct StoredDrawing: Codable {
     var profile: Data?
     var guides: [CanvasGuide]?
     var perspective: PerspectiveRuler?
+    var symmetry: SymmetryRuler?
     var selectionChannels: [SelectionChannel]?
 }
 
@@ -131,6 +132,7 @@ struct DrawingContents {
     var guides: [CanvasGuide] = []
     var selectionChannels: [SelectionChannel] = []
     var perspective: PerspectiveRuler?
+    var symmetry: SymmetryRuler?
 }
 
 enum DrawingFiles {
@@ -146,7 +148,7 @@ enum DrawingFiles {
         }
         let drawing = StoredDrawing(version: 2, width: painting.width, height: painting.height,
             layers: painting.layers.map(StoredLayer.init), depth: painting.depth, profile: painting.profile, guides: painting.guides,
-            perspective: painting.perspective, selectionChannels: painting.selectionChannels)
+            perspective: painting.perspective, symmetry: painting.symmetry, selectionChannels: painting.selectionChannels)
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -172,7 +174,7 @@ enum DrawingFiles {
               saved.layers.reduce(0, { $0 + $1.tiles.count + ($1.mask?.count ?? 0) }) <= maximumTiles,
               (saved.guides ?? []).count <= 4096,
               (saved.guides ?? []).allSatisfy({ abs($0.position) <= 65536 }),
-              saved.perspective?.valid != false,
+              saved.perspective?.valid != false, saved.symmetry?.valid != false,
               (saved.selectionChannels ?? []).count <= 32,
               (saved.selectionChannels ?? []).allSatisfy({
                   $0.name.count <= 150 && $0.mask.validated(width:saved.width,height:saved.height)
@@ -200,7 +202,7 @@ enum DrawingFiles {
         }
         return DrawingContents(width: saved.width, height: saved.height, layers: layers, depth: depth,
                                profile: saved.profile, guides: saved.guides ?? [], selectionChannels: saved.selectionChannels ?? [],
-                               perspective: saved.perspective)
+                               perspective: saved.perspective, symmetry: saved.symmetry)
     }
 
     static func png(_ painting: Painting, to url: URL, white: Bool = false) throws {

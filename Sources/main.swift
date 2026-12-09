@@ -11,6 +11,7 @@ if CommandLine.arguments.contains("--self-test") {
         try runBrushEngineChecks()
         try runTabletInputChecks()
         try runPerspectiveChecks()
+        try runSymmetryChecks()
         print("Aanka self-test passed")
     } catch {
         FileHandle.standardError.write(Data("\(error)\n".utf8))

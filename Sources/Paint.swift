@@ -284,6 +284,7 @@ final class Painting: ObservableObject {
     var selectionDidChange: (() -> Void)?
     @Published var guides: [CanvasGuide] = []
     @Published var perspective: PerspectiveRuler?
+    @Published var symmetry: SymmetryRuler?
     @Published private(set) var contentVersion = 0
     private(set) var depth = 8
     private(set) var profile: Data?
@@ -311,7 +312,7 @@ final class Painting: ObservableObject {
 
     func reset(width: Int, height: Int, layers: [PaintLayer], url: URL?, clean: Bool,
                depth: Int = 8, profile: Data? = nil, guides: [CanvasGuide] = [],
-               selectionChannels: [SelectionChannel] = [], perspective: PerspectiveRuler? = nil) {
+               selectionChannels: [SelectionChannel] = [], perspective: PerspectiveRuler? = nil, symmetry: SymmetryRuler? = nil) {
         self.width = width
         self.height = height
         self.layers = layers
@@ -321,6 +322,7 @@ final class Painting: ObservableObject {
         self.colorSpace = profile.flatMap { CGColorSpace(iccData: $0 as CFData) } ?? paintSpace
         self.guides = guides
         self.perspective = perspective
+        self.symmetry = symmetry
         self.selectionChannels = selectionChannels
         self.selection = nil
         self.lastSelection = nil
@@ -512,7 +514,8 @@ final class BrushStroke {
     private var direction = CGVector(dx: 1, dy: 0)
     private var ordinal: UInt64 = 0
     private var recent: [CGPoint] = []
-    private var loadedColor: SIMD4<Float>?
+    private var loadedColors: [Int: SIMD4<Float>] = [:]
+    private let symmetryTransforms: [CGAffineTransform]
     private var lastAirTime: TimeInterval?
     private var timeScale = 1.0
     private var distance = 0.0
@@ -540,7 +543,8 @@ final class BrushStroke {
     private var nextSpacing: Double
     private var changed: Set<TileKey> = []
 
-    init(painting: Painting, layer: PaintLayer, settings: BrushSettings, start: PenSample) {
+    init(painting: Painting, layer: PaintLayer, settings: BrushSettings, start: PenSample,
+         symmetry: SymmetryRuler? = nil) {
         self.painting = painting
         self.layer = layer
         self.settings = settings
@@ -555,7 +559,13 @@ final class BrushStroke {
         buildsPaint = !isEraser && (design.buildUp || kind == .smudge || kind == .airbrush)
         filter = StrokeFilter(start: start)
         let offset = painting.absoluteOffset(layer)
-        origin = CGPoint(x: offset.x.rounded(), y: offset.y.rounded())
+        let layerOrigin = CGPoint(x:offset.x.rounded(),y:offset.y.rounded())
+        origin = layerOrigin
+        if let symmetry, symmetry.valid, !isEraser {
+            symmetryTransforms = symmetry.transforms(layerOrigin:layerOrigin)
+        } else {
+            symmetryTransforms = [.identity]
+        }
         let rgb = settings.pigment.color.cgColor.converted(to: painting.colorSpace, intent: .defaultIntent, options: nil)
         let components = rgb?.components ?? settings.pigment.color.cgColor.components!
         ink = SIMD3(UInt16((min(1, max(0, components[0])) * 65535).rounded()),
@@ -694,7 +704,7 @@ final class BrushStroke {
         changed.removeAll(keepingCapacity:true)
         ordinal = 0
         recent.removeAll(keepingCapacity:true)
-        loadedColor = nil
+        loadedColors.removeAll(keepingCapacity:true)
         distance = 0
         lastDabPoint = nil
         taperDistance = length
@@ -765,12 +775,50 @@ final class BrushStroke {
             recent.append(center)
             if recent.count>18 { recent.removeFirst() }
         }
-        let bounds = footprint.bounds
+        let smudging = engine.kind == .smudge
+        let sourceTiles = smudging && !profile.sampleMerged ? layer.tiles : [:]
+        var mergedTiles: [TileKey: Tile] = [:]
+        if smudging && profile.sampleMerged {
+            let document = CGRect(x:0,y:0,width:painting.width,height:painting.height)
+            for transform in symmetryTransforms {
+                let scope = footprint.bounds.applying(transform).offsetBy(dx:origin.x,dy:origin.y)
+                    .insetBy(dx:-radius*2-2,dy:-radius*2-2).intersection(document)
+                for key in SelectionMask.keys(in:scope) where mergedTiles[key] == nil {
+                    mergedTiles[key] = painting.renderedTile(key)
+                }
+            }
+        }
+        let avoidCoincidentCopies = buildsPaint && symmetryTransforms.count > 1
+        var paintedCenters: [CGPoint] = []
+        for (lane, transform) in symmetryTransforms.enumerated() {
+            if avoidCoincidentCopies {
+                let copyCenter = center.applying(transform)
+                if paintedCenters.contains(where:{ hypot($0.x-copyCenter.x,$0.y-copyCenter.y)<0.25 }) { continue }
+                paintedCenters.append(copyCenter)
+            }
+            paintDab(footprint, radius:radius, dynamics:dynamics, pressureTaper:pressureTaper,
+                     transform:transform, lane:lane, sourceTiles:sourceTiles, mergedTiles:mergedTiles)
+        }
+        if smudging && profile.sampleMerged && !changed.isEmpty { flush() }
+    }
+
+    private func paintDab(_ footprint: DabFootprint, radius: Double, dynamics: DabDynamics, pressureTaper: Double,
+                          transform: CGAffineTransform, lane: Int,
+                          sourceTiles: [TileKey:Tile], mergedTiles: [TileKey:Tile]) {
+        let bounds = footprint.bounds.applying(transform)
         let x0 = max(-Int(origin.x),Int(floor(bounds.minX)))
         let y0 = max(-Int(origin.y),Int(floor(bounds.minY)))
         let x1 = min(painting.width-1-Int(origin.x),Int(ceil(bounds.maxX)))
         let y1 = min(painting.height-1-Int(origin.y),Int(ceil(bounds.maxY)))
         guard x0<=x1,y0<=y1 else { return }
+        let inverse = transform.inverted()
+        let center = footprint.center.applying(transform)
+        let direction = dynamics.direction
+        let heading = CGVector(dx:direction.dx*transform.a+direction.dy*transform.c,
+                               dy:direction.dx*transform.b+direction.dy*transform.d)
+        func value(_ target: DynamicTarget) -> Double { dynamics.response(target,profile) }
+        let basic = profile.basicPressure != false
+        let pressure = dynamics.pressure
         let pressureOpacity = profile.control(.opacity).input == .off ? (basic ? 0.35+pressure*0.65 : 1) : value(.opacity)
         let strength = settings.opacity * pressureOpacity * brushUnit(profile.flow) * value(.flow) * timeScale * sqrt(pressureTaper)
         let grainStrength = brushUnit(profile.grainStrength) * value(.texture)
@@ -779,14 +827,6 @@ final class BrushStroke {
         let smudging = engine.kind == .smudge
         let colorRate = Float(brushUnit(profile.colorRate) * value(.mixing) * pressure)
         let smudgeLength = brushUnit(profile.smudgeLength)
-        let sourceTiles = smudging && !profile.sampleMerged ? layer.tiles : [:]
-        var mergedTiles: [TileKey: Tile] = [:]
-        if smudging && profile.sampleMerged {
-            let scope = bounds.offsetBy(dx:origin.x,dy:origin.y)
-                .insetBy(dx:-radius*2-2,dy:-radius*2-2)
-                .intersection(CGRect(x:0,y:0,width:painting.width,height:painting.height))
-            for key in SelectionMask.keys(in:scope) { mergedTiles[key] = painting.renderedTile(key) }
-        }
         func source(_ p: CGPoint) -> SIMD4<Float> {
             let offset = profile.sampleMerged ? origin : .zero
             let x = Int(floor(p.x+offset.x)), y = Int(floor(p.y+offset.y))
@@ -804,8 +844,8 @@ final class BrushStroke {
                 centered = ColorSmudgeEngine.pickup(at:along,radius:radius*0.42,sample:source)
             }
             let carry = Float(smudgeLength*(profile.smudgeMode == .smear ? 0.84 : 0.37))
-            centered = centered*(1-carry)+(loadedColor ?? centered)*carry
-            loadedColor = centered
+            centered = centered*(1-carry)+(loadedColors[lane] ?? centered)*carry
+            loadedColors[lane] = centered
         }
         let foreground = SIMD4(Float(ink.x),Float(ink.y),Float(ink.z),65535)/65535
         let brightness = Double(ink.x)*0.2126 + Double(ink.y)*0.7152 + Double(ink.z)*0.0722
@@ -823,7 +863,8 @@ final class BrushStroke {
                 for y in max(y0,ty*tileSize)...min(y1,(ty+1)*tileSize-1) {
                     for x in max(x0,tx*tileSize)...min(x1,(tx+1)*tileSize-1) {
                         let point = CGPoint(x:Double(x)+0.5,y:Double(y)+0.5)
-                        var edge = engine.coverage(point,dab:footprint)
+                        let tipPoint = lane == 0 ? point : point.applying(inverse)
+                        var edge = engine.coverage(tipPoint,dab:footprint)
                         if edge <= 0 { continue }
                         let allowed = selection.map { Double($0.coverage(x+Int(origin.x),y+Int(origin.y))) / 255 } ?? 1
                         if allowed == 0 { continue }
@@ -832,7 +873,7 @@ final class BrushStroke {
                             let modulated = (profile.grainMode ?? .multiply).combine(edge,texture)
                             edge += (modulated-edge)*grainStrength
                         }
-                        if profile.dual != .none { edge = profile.dualMode.combine(edge,footprint.secondary(point)) }
+                        if profile.dual != .none { edge = profile.dualMode.combine(edge,footprint.secondary(tipPoint)) }
                         let index = (y-ty*tileSize)*tileSize+x-tx*tileSize
                         let offset = index*4
                         let base = buildsPaint ? current : original
@@ -887,7 +928,6 @@ final class BrushStroke {
                 } else if !buildsPaint && before[key] != nil { coverage[key] = peak }
             }
         }
-        if smudging && profile.sampleMerged && !changed.isEmpty { flush() }
     }
 
     private static func bristles(count: Int) -> [(CGPoint,Double)] {

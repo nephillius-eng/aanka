@@ -154,7 +154,7 @@ struct Studio: View {
                     ForEach(StabilizerKind.allCases) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().fixedSize().help("Position stabilization")
                 icon("slider.horizontal.3", "Brush Settings") { docks.reveal(.brushSettings) }
-                if painting.perspective != nil {
+                if painting.perspective != nil || painting.symmetry != nil {
                     Toggle("Snap to Assistants", isOn:$workspace.snapAssistants).toggleStyle(.checkbox).fixedSize()
                 }
                 if workspace.quickMask {
@@ -180,7 +180,11 @@ struct Studio: View {
             if workspace.editPerspective && workspace.showAssistants && painting.perspective != nil {
                 Button("Done Editing Ruler") { workspace.editPerspective = false }.fixedSize()
             }
+            if workspace.editSymmetry && workspace.showSymmetry && painting.symmetry != nil {
+                Button("Done Editing Symmetry") { workspace.editSymmetry = false }.fixedSize()
+            }
             perspectiveMenu
+            symmetryMenu
             Menu {
                 Toggle("Rulers", isOn: $workspace.rulers)
                 Toggle("Guides", isOn: $workspace.showGuides)
@@ -230,7 +234,42 @@ struct Studio: View {
             .accessibilityLabel("Perspective Ruler").help("Perspective Ruler")
             .onChange(of:workspace.showAssistants) { _ in workspace.canvas?.needsDisplay = true }
             .onChange(of:workspace.editPerspective) { enabled in
-                if enabled { workspace.showAssistants = true }
+                if enabled { workspace.showAssistants = true; workspace.editSymmetry = false }
+                workspace.canvas?.needsDisplay = true
+            }
+    }
+
+    private var symmetryMenu: some View {
+        Menu {
+            if let ruler = painting.symmetry {
+                Picker("Axes", selection:Binding(get:{ ruler.axes },set:{ count in
+                    var value = ruler; value.axes = count
+                    workspace.canvas?.commitStroke()
+                    painting.setSymmetry(value,action:"Set Symmetry Axes")
+                })) {
+                    ForEach(1...12,id:\.self) { Text("\($0)").tag($0) }
+                }
+                Toggle("Line Symmetry", isOn:Binding(get:{ ruler.lineSymmetry },set:{ enabled in
+                    var value = ruler; value.lineSymmetry = enabled
+                    workspace.canvas?.commitStroke()
+                    painting.setSymmetry(value,action:"Change Symmetry Mode")
+                }))
+                Toggle("Apply Symmetry", isOn:$workspace.snapSymmetry)
+                Toggle("Show Symmetry Ruler", isOn:$workspace.showSymmetry)
+                Toggle("Edit Center and Angle", isOn:$workspace.editSymmetry)
+                Divider()
+                Button("Remove Symmetry Ruler") { workspace.canvas?.removeSymmetry() }
+            } else {
+                Button("Add Symmetry Ruler") { workspace.canvas?.addSymmetry() }
+            }
+        } label: { Image(systemName:"arrow.left.and.right.righttriangle.left.righttriangle.right") }
+            .menuStyle(.borderlessButton).fixedSize()
+            .accessibilityLabel("Symmetry Ruler").help("Symmetry Ruler")
+            .onChange(of:workspace.showSymmetry) { _ in workspace.canvas?.needsDisplay = true }
+            .onChange(of:workspace.snapSymmetry) { _ in workspace.canvas?.needsDisplay = true }
+            .onChange(of:workspace.snapAssistants) { _ in workspace.canvas?.needsDisplay = true }
+            .onChange(of:workspace.editSymmetry) { enabled in
+                if enabled { workspace.showSymmetry = true; workspace.editPerspective = false }
                 workspace.canvas?.needsDisplay = true
             }
     }

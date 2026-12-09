@@ -666,3 +666,75 @@ func runPerspectiveChecks() throws {
     let reopened = try DrawingFiles.load(url)
     try check(reopened.perspective == ruler, "Editable perspective points survive native save and reopen")
 }
+
+func runSymmetryChecks() throws {
+    func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    let center = CGPoint(x:80,y:80)
+    let mirror = SymmetryRuler(center:center)
+    let rotational = SymmetryRuler(center:center,axes:4,lineSymmetry:false)
+    let cardinal = CGPoint(x:100.5,y:80.5)
+    try check(mirror.valid && mirror.transforms().count == 2 &&
+              SymmetryRuler(center:center,axes:12).transforms().count == 24 &&
+              !SymmetryRuler(center:center,axes:999).valid, "Mirror copies and rotational counts are bounded")
+    let forward = cardinal.applying(rotational.transforms()[1])
+    try check(abs(forward.x-79.5)<0.001 && abs(forward.y-100.5)<0.001, "Rotational symmetry copies turn about their center")
+    let diagonal = SymmetryRuler(center:center,angle:.pi/4)
+    let swapped = cardinal.applying(diagonal.transforms()[1])
+    try check(abs(swapped.x-80.5)<0.001 && abs(swapped.y-100.5)<0.001, "An angled axis reflects coordinates")
+
+    let painting = Painting()
+    let layer = PaintLayer("Symmetry")
+    layer.offset = CGPoint(x:13,y:-6)
+    painting.reset(width:160,height:160,layers:[layer],url:nil,clean:true,depth:16)
+    let ink = Pigment(0x204060), white = Pigment(0xFFFFFF)
+    let start = PenSample(point:CGPoint(x:36.5,y:39.5),pressure:1)
+    let right = CGPoint(x:123.5,y:39.5)
+    let brush = BrushSettings(tip:.ink,pigment:ink,diameter:8,opacity:1,smoothing:0,erasing:false)
+    let stroke = BrushStroke(painting:painting,layer:layer,settings:brush,start:start,symmetry:mirror)
+    stroke.advance(to:PenSample(point:CGPoint(x:36.5,y:53.5),pressure:1),final:true)
+    stroke.finish()
+    try check(painting.sample(at:start.point)==ink && painting.sample(at:right)==ink,
+              "Both copies share one document-space center on offset 16-bit layers")
+    painting.undo()
+    try check(layer.tiles.isEmpty && !painting.canUndo, "One undo removes every arm")
+    painting.redo()
+    try check(painting.sample(at:start.point)==ink && painting.sample(at:right)==ink,
+              "Redo restores every arm")
+    let eraser = BrushSettings(tip:.ink,pigment:ink,diameter:10,opacity:1,smoothing:0,erasing:true)
+    BrushStroke(painting:painting,layer:layer,settings:eraser,start:start,symmetry:mirror).finish()
+    try check(painting.sample(at:start.point)==white && painting.sample(at:right)==ink,
+              "The eraser only affects the original point")
+
+    let stamp = ImportedBrush(name:"Asymmetric",pack:"Self-test",diameter:24,spacing:0.15,angle:0,
+                              width:3,height:1,samples:[65535,0,0])
+    let stamped = BrushSettings(tip:.ink,pigment:ink,diameter:24,opacity:1,smoothing:0,erasing:false,stamp:stamp)
+    let mark = PenSample(point:CGPoint(x:45.5,y:88.5),pressure:1)
+    BrushStroke(painting:painting,layer:layer,settings:stamped,start:mark,symmetry:mirror).finish()
+    try check(painting.sample(at:CGPoint(x:37.5,y:88.5))==ink &&
+              painting.sample(at:CGPoint(x:122.5,y:88.5))==ink &&
+              painting.sample(at:CGPoint(x:106.5,y:88.5))==white,
+              "A sampled brush tip is reflected as a shape")
+
+    let reference = PaintLayer("Reference")
+    painting.reset(width:160,height:160,layers:[reference],url:nil,clean:true,depth:16)
+    var buildup = BrushProfile()
+    buildup.buildUp = true
+    let soft = BrushSettings(tip:.ink,pigment:ink,diameter:12,opacity:0.4,smoothing:0,erasing:false,profile:buildup)
+    let onAxis = PenSample(point:CGPoint(x:80.0,y:65.5),pressure:1)
+    BrushStroke(painting:painting,layer:reference,settings:soft,start:onAxis).finish()
+    let single = painting.sample(at:onAxis.point)
+    painting.undo()
+    BrushStroke(painting:painting,layer:reference,settings:soft,start:onAxis,symmetry:mirror).finish()
+    try check(painting.sample(at:onAxis.point)==single && single != white, "A coincident copy does not double buildup")
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".aanka")
+    defer { try? FileManager.default.removeItem(at:url) }
+    painting.setSymmetry(rotational,action:"Set Symmetry")
+    try DrawingFiles.save(painting,to:url)
+    let contents = try DrawingFiles.load(url)
+    try check(contents.symmetry == rotational, "Native drawings retain the symmetry mode and geometry")
+    painting.undo()
+    try check(painting.symmetry == nil, "Ruler edits undo independently of painting")
+}

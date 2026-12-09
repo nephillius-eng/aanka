@@ -43,6 +43,9 @@ final class Workspace: ObservableObject {
     @Published var perspectiveStrength = 1.0
     @Published var showAssistants = true
     @Published var editPerspective = false
+    @Published var snapSymmetry = true
+    @Published var showSymmetry = true
+    @Published var editSymmetry = false
     @Published var gridSpacing = 64.0
     @Published var gridSubdivisions = 4
     @Published var visibleArea = CGRect.zero
@@ -194,6 +197,7 @@ final class DrawingView: NSView {
     private var cursorPoint: CGPoint?
     private var cursorArea: NSTrackingArea?
     private var sampling = false
+    private var symmetryDrag: (rotating:Bool, ruler:SymmetryRuler)?
     private var perspectiveStroke: PerspectiveStroke?
     private var perspectiveDrag: (index:Int, ruler:PerspectiveRuler)?
     private var guideDrag: CanvasGuide?
@@ -229,6 +233,8 @@ final class DrawingView: NSView {
         painting.invalidate = { [weak self] keys in self?.invalidate(keys) }
         painting.resetView = { [weak self] in
             self?.discardTransform(restore: false)
+            self?.symmetryDrag = nil
+            self?.workspace.editSymmetry = false
             self?.perspectiveDrag = nil
             self?.workspace.editPerspective = false
             self?.workspace.quickMask = false
@@ -446,6 +452,7 @@ final class DrawingView: NSView {
             }
         }
         if workspace.showAssistants { drawPerspective(in:context) }
+        if workspace.showSymmetry { drawSymmetry(in:context) }
         if let smartX { drawLine(vertical: true, position: smartX, context: context, color: .magenta, page: page) }
         if let smartY { drawLine(vertical: false, position: smartY, context: context, color: .magenta, page: page) }
         if workspace.tool == .pen || workspace.tool == .nodes { drawVectorTool(in: context) }
@@ -653,6 +660,11 @@ final class DrawingView: NSView {
         let point = location(event)
         moveCursor(to: point)
         if space || workspace.tool == .hand { beginPan(point); return }
+        if workspace.editSymmetry && workspace.showSymmetry && painting.symmetry != nil,
+           !workspace.rulers || (point.x >= rulerWidth && point.y >= rulerWidth) {
+            beginSymmetryEdit(at:point)
+            return
+        }
         if workspace.editPerspective && workspace.showAssistants && painting.perspective != nil,
            !workspace.rulers || (point.x >= rulerWidth && point.y >= rulerWidth) {
             beginPerspectiveEdit(at:point)
@@ -689,7 +701,8 @@ final class DrawingView: NSView {
             perspectiveStroke = PerspectiveStroke(ruler:ruler, origin:first.point, threshold:5 / zoom,
                                                   strength:workspace.perspectiveStrength)
         }
-        stroke = BrushStroke(painting:painting, layer:layer, settings:settings, start:first)
+        let symmetry = workspace.snapAssistants && workspace.snapSymmetry ? painting.symmetry : nil
+        stroke = BrushStroke(painting:painting, layer:layer, settings:settings, start:first, symmetry:symmetry)
         if stroke?.isAirbrush == true {
             airbrushTimer?.invalidate()
             let timer = Timer(timeInterval: 1.0/30, repeats: true) { [weak self] _ in
@@ -705,6 +718,7 @@ final class DrawingView: NSView {
         moveCursor(to: point)
         if dragging { dragPan(point); return }
         if sampling { pick(point); return }
+        if symmetryDrag != nil { moveSymmetryHandle(to:point); return }
         if perspectiveDrag != nil { movePerspectivePoint(to:point); return }
         if guideDrag != nil { updateGuide(at: point); return }
         if transformGesture != nil { updateTransform(at: point, modifiers: event.modifierFlags); return }
@@ -722,6 +736,15 @@ final class DrawingView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let drag = symmetryDrag {
+            moveSymmetryHandle(to:location(event))
+            if let edited = symmetryDrag?.ruler {
+                painting.setSymmetry(edited, action:drag.rotating ? "Rotate Symmetry Ruler" : "Move Symmetry Ruler")
+            }
+            symmetryDrag = nil
+            needsDisplay = true
+            return
+        }
         if perspectiveDrag != nil {
             movePerspectivePoint(to:location(event))
             if let edited = perspectiveDrag?.ruler { painting.setPerspective(edited, action:"Move Vanishing Point") }
@@ -765,6 +788,7 @@ final class DrawingView: NSView {
         stroke = nil
         if perspectiveStroke != nil { perspectiveStroke = nil; needsDisplay = true }
         if perspectiveDrag != nil { perspectiveDrag = nil; needsDisplay = true }
+        if symmetryDrag != nil { symmetryDrag = nil; needsDisplay = true }
         tabletInput.end()
     }
 
@@ -816,6 +840,12 @@ final class DrawingView: NSView {
             return
         }
         if event.keyCode == 53 {
+            if workspace.editSymmetry {
+                symmetryDrag = nil
+                workspace.editSymmetry = false
+                needsDisplay = true
+                return
+            }
             if workspace.editPerspective {
                 perspectiveDrag = nil
                 workspace.editPerspective = false
@@ -1235,6 +1265,7 @@ final class DrawingView: NSView {
             }
         }
         workspace.showAssistants = true
+        workspace.editSymmetry = false
         workspace.editPerspective = true
         painting.setPerspective(ruler, action:"Set Perspective Ruler")
         needsDisplay = true
@@ -1312,6 +1343,88 @@ final class DrawingView: NSView {
                 context.setLineWidth(1.4)
                 context.strokeEllipse(in:handle)
             }
+        }
+    }
+
+    func addSymmetry() {
+        commitStroke()
+        workspace.showSymmetry = true
+        workspace.snapSymmetry = true
+        workspace.editPerspective = false
+        workspace.editSymmetry = true
+        let center = CGPoint(x:Double(painting.width)/2,y:Double(painting.height)/2)
+        painting.setSymmetry(SymmetryRuler(center:center),action:"Add Symmetry Ruler")
+        needsDisplay = true
+    }
+
+    func removeSymmetry() {
+        commitStroke()
+        workspace.editSymmetry = false
+        painting.setSymmetry(nil,action:"Remove Symmetry Ruler")
+    }
+
+    private func symmetryHandle(for ruler: SymmetryRuler) -> CGPoint {
+        let center = viewPoint(ruler.center)
+        let flip = workspace.mirrored ? -1.0 : 1.0
+        return CGPoint(x:center.x+flip*cos(ruler.angle)*48,y:center.y+sin(ruler.angle)*48)
+    }
+
+    private func beginSymmetryEdit(at point: CGPoint) {
+        guard let ruler = painting.symmetry else { return }
+        let center = viewPoint(ruler.center), handle = symmetryHandle(for:ruler)
+        if hypot(center.x-point.x,center.y-point.y) <= 12 { symmetryDrag = (false,ruler) }
+        else if hypot(handle.x-point.x,handle.y-point.y) <= 12 { symmetryDrag = (true,ruler) }
+    }
+
+    private func moveSymmetryHandle(to view: CGPoint) {
+        guard var drag = symmetryDrag else { return }
+        let point = documentPoint(view)
+        if drag.rotating {
+            let offset = CGPoint(x:point.x-drag.ruler.center.x,y:point.y-drag.ruler.center.y)
+            guard hypot(offset.x,offset.y)>0.01 else { return }
+            drag.ruler.angle = atan2(offset.y,offset.x)
+        } else {
+            drag.ruler.center = CGPoint(x:max(-65536,min(65536,point.x)),y:max(-65536,min(65536,point.y)))
+        }
+        symmetryDrag = drag
+        needsDisplay = true
+    }
+
+    private func drawSymmetry(in context: CGContext) {
+        guard let ruler = symmetryDrag?.ruler ?? painting.symmetry else { return }
+        let page = paper
+        let center = viewPoint(ruler.center)
+        let extent = hypot(page.width,page.height) + hypot(center.x-page.midX,center.y-page.midY)
+        let flip = workspace.mirrored ? -1.0 : 1.0
+        let color = NSColor.systemOrange
+        context.saveGState()
+        context.clip(to:page)
+        context.setStrokeColor(color.withAlphaComponent(workspace.snapAssistants && workspace.snapSymmetry ? 0.65 : 0.28).cgColor)
+        context.setLineWidth(1)
+        context.setLineDash(phase:0,lengths:[5,4])
+        for angle in ruler.axisAngles {
+            let dx = flip*cos(angle)*extent, dy = sin(angle)*extent
+            let start = ruler.lineSymmetry ? CGPoint(x:center.x-dx,y:center.y-dy) : center
+            context.move(to:start)
+            context.addLine(to:CGPoint(x:center.x+dx,y:center.y+dy))
+        }
+        context.strokePath()
+        context.restoreGState()
+        if workspace.editSymmetry {
+            let handle = symmetryHandle(for:ruler)
+            context.saveGState()
+            context.setStrokeColor(color.cgColor)
+            context.setLineWidth(1.4)
+            context.move(to:center)
+            context.addLine(to:handle)
+            context.strokePath()
+            for (index,point) in [center,handle].enumerated() {
+                let rect = CGRect(x:point.x-6,y:point.y-6,width:12,height:12)
+                context.setFillColor((index == 0 ? color : .white).cgColor)
+                context.fillEllipse(in:rect)
+                context.strokeEllipse(in:rect)
+            }
+            context.restoreGState()
         }
     }
 
