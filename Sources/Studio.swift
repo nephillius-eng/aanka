@@ -217,10 +217,16 @@ struct Studio: View {
             ForEach(1...3, id:\.self) { count in
                 Button("\(count)-Point Perspective") { workspace.canvas?.setPerspectiveCount(count) }
             }
-            if painting.perspective != nil {
+            Button("Fisheye Perspective") { workspace.canvas?.addFisheye() }
+            if let ruler = painting.perspective {
                 Divider()
                 Toggle("Show Perspective Ruler", isOn:$workspace.showAssistants)
-                Toggle("Edit Vanishing Points", isOn:$workspace.editPerspective)
+                Toggle(ruler.fisheye == nil ? "Edit Vanishing Points" : "Edit Lens Center and Radius", isOn:$workspace.editPerspective)
+                if let lens = ruler.fisheye {
+                    Picker("Field of View",selection:Binding(get:{ lens.fieldOfView },set:{ workspace.canvas?.setFisheyeFieldOfView($0) })) {
+                        ForEach([90,120,150,180,210],id:\.self) { value in Text("\(value)°").tag(Double(value)) }
+                    }
+                }
                 Toggle("Snap to Assistants", isOn:$workspace.snapAssistants)
                 Menu("Snap Strength") {
                     ForEach([0,25,50,75,100], id:\.self) { percent in

@@ -738,3 +738,69 @@ func runSymmetryChecks() throws {
     painting.undo()
     try check(painting.symmetry == nil, "Ruler edits undo independently of painting")
 }
+
+func runFisheyeChecks() throws {
+    func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    let lens = FisheyeProjection(center:CGPoint(x:90,y:90),radius:85)
+    let ruler = PerspectiveRuler(points:[],fisheye:lens)
+    let origin = CGPoint(x:90,y:45)
+    let rawPoint = CGPoint(x:146,y:54)
+    let ray = lens.ray(at:rawPoint)
+    let mapped = lens.point(on:ray)
+    try check(ruler.valid && hypot(mapped.x-rawPoint.x,mapped.y-rawPoint.y)<1e-9,
+              "Fisheye projection round-trips an interior point")
+    let circle = CGPoint(x:175,y:90)
+    try check(abs(lens.ray(at:circle).z)<1e-8 && !lens.contains(CGPoint(x:176,y:90)),
+              "The edge of a 180-degree lens maps to the horizon")
+    for degrees in [90.0,180.0,210.0] {
+        var adjusted = lens
+        adjusted.fieldOfView = degrees
+        let guides = adjusted.grid().flatMap { $0.line.path(in:adjusted,segments:24) }
+        try check(!guides.isEmpty && guides.allSatisfy({ hypot($0.x-lens.center.x,$0.y-lens.center.y)<85.00001 }),
+                  "All displayed guides stay within the selected lens")
+    }
+
+    var assist = PerspectiveStroke(ruler:ruler,origin:origin,threshold:4,strength:1)
+    _ = assist.project(PenSample(point:CGPoint(x:97,y:45),pressure:0.5),final:false)
+    let raw = PenSample(point:rawPoint,pressure:0.75,tilt:CGVector(dx:0.2,dy:0.5),time:2)
+    let constrained = assist.project(raw,final:true)
+    let constrainedRay = lens.ray(at:constrained.point), initialRay = lens.ray(at:origin)
+    try check(assist.family == .curved(0) && abs(constrained.point.y-origin.y)>3 &&
+              abs(constrainedRay.y*initialRay.z-constrainedRay.z*initialRay.y)<1e-8 &&
+              constrained.pressure == raw.pressure && constrained.tilt == raw.tilt && constrained.time == raw.time,
+              "Horizontal world directions curve on screen and preserve pen dynamics")
+    var partial = PerspectiveStroke(ruler:ruler,origin:origin,threshold:4,strength:0.5)
+    _ = partial.project(PenSample(point:CGPoint(x:97,y:45),pressure:0.5),final:false)
+    let half = partial.project(raw,final:true)
+    try check(abs(2*half.point.y-constrained.point.y-raw.point.y)<1e-8, "Snap strength blends screen positions")
+    var outside = PerspectiveStroke(ruler:ruler,origin:.zero,threshold:4,strength:1)
+    try check(outside.project(raw,final:true)==raw && outside.family == nil, "Painting starts freely outside the lens")
+
+    let painting = Painting()
+    let layer = PaintLayer("Fisheye Check")
+    painting.reset(width:180,height:180,layers:[layer],url:nil,clean:true)
+    painting.setPerspective(ruler,action:"Fisheye Ruler")
+    let ink = Pigment(0x203080)
+    let first = PenSample(point:origin,pressure:1)
+    let stroke = BrushStroke(painting:painting,layer:layer,
+        settings:BrushSettings(tip:.ink,pigment:ink,diameter:5,opacity:1,smoothing:0,erasing:false),start:first)
+    var projector = PerspectiveStroke(ruler:ruler,origin:origin,threshold:4,strength:1)
+    var checkpoint = origin
+    for i in 1...10 {
+        let input = PenSample(point:CGPoint(x:90+5*Double(i),y:45),pressure:1)
+        let output = projector.project(input,final:i==10)
+        stroke.advance(to:output,final:i==10)
+        if i==9 { checkpoint = output.point }
+    }
+    stroke.finish()
+    try check(hypot(checkpoint.x-origin.x,checkpoint.y-origin.y)>30 &&
+              abs(checkpoint.y-origin.y)>3 && painting.sample(at:checkpoint) != Pigment(0xFFFFFF),
+              "The curved assistant drives the raster brush")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".aanka")
+    defer { try? FileManager.default.removeItem(at:url) }
+    try DrawingFiles.save(painting,to:url)
+    let reopened = try DrawingFiles.load(url)
+    try check(reopened.perspective == ruler, "Fisheye lens stays editable after reopen")
+}

@@ -2,16 +2,19 @@ import AppKit
 
 struct PerspectiveRuler: Codable, Equatable {
     enum Family: Equatable {
-        case vanishing(Int), horizontal, vertical
+        case vanishing(Int), horizontal, vertical, curved(Int)
     }
 
     var points: [CGPoint]
+    var fisheye: FisheyeProjection?
 
     var valid: Bool {
-        (1...3).contains(points.count) && points.allSatisfy { abs($0.x) <= 65536 && abs($0.y) <= 65536 }
+        if let fisheye { return points.isEmpty && fisheye.valid }
+        return (1...3).contains(points.count) && points.allSatisfy { abs($0.x) <= 65536 && abs($0.y) <= 65536 }
     }
 
     var families: [Family] {
+        if fisheye != nil { return (0..<3).map(Family.curved) }
         var result = points.indices.map(Family.vanishing)
         if points.count == 1 { result.append(.horizontal) }
         if points.count < 3 { result.append(.vertical) }
@@ -29,6 +32,9 @@ struct PerspectiveRuler: Codable, Equatable {
 
     func axis(_ family: Family, through origin: CGPoint) -> CGVector? {
         switch family {
+        case .curved(let index):
+            guard let fisheye, let curve = fisheye.line(index:index,through:origin) else { return nil }
+            return curve.screenTangent(at:origin,projection:fisheye)
         case .horizontal: return CGVector(dx:1,dy:0)
         case .vertical: return CGVector(dx:0,dy:1)
         case .vanishing(let index):
@@ -46,6 +52,7 @@ struct PerspectiveStroke {
     let strength: Double
     private(set) var family: PerspectiveRuler.Family?
     private var direction: CGVector?
+    private(set) var curve: FisheyeLine?
 
     init(ruler: PerspectiveRuler, origin: CGPoint, threshold: Double, strength: Double) {
         self.ruler = ruler
@@ -56,10 +63,11 @@ struct PerspectiveStroke {
 
     mutating func project(_ sample: PenSample, final: Bool) -> PenSample {
         let dx = sample.point.x-origin.x, dy = sample.point.y-origin.y
+        if let fisheye = ruler.fisheye, !fisheye.contains(origin) { return sample }
         if direction == nil && (hypot(dx,dy) >= threshold || final) {
             var best = -1.0
             for candidate in ruler.families {
-                guard let axis = ruler.axis(candidate, through:origin) else { continue }
+                guard let axis = ruler.axis(candidate, through:origin), axis != .zero else { continue }
                 let alignment = abs(dx*axis.dx+dy*axis.dy)
                 if alignment > best {
                     best = alignment
@@ -67,9 +75,14 @@ struct PerspectiveStroke {
                     direction = axis
                 }
             }
+            if case .curved(let index) = family { curve = ruler.fisheye?.line(index:index,through:origin) }
         }
         var result = sample
-        if let direction {
+        if let fisheye = ruler.fisheye, let curve {
+            let constrained = fisheye.point(on:curve.nearest(to:fisheye.ray(at:sample.point)))
+            result.point.x += (constrained.x-sample.point.x)*strength
+            result.point.y += (constrained.y-sample.point.y)*strength
+        } else if let direction {
             let along = dx*direction.dx+dy*direction.dy
             result.point.x += (along*direction.dx-dx)*strength
             result.point.y += (along*direction.dy-dy)*strength

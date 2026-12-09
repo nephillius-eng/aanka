@@ -200,6 +200,7 @@ final class DrawingView: NSView {
     private var symmetryDrag: (rotating:Bool, ruler:SymmetryRuler)?
     private var perspectiveStroke: PerspectiveStroke?
     private var perspectiveDrag: (index:Int, ruler:PerspectiveRuler)?
+    private var fisheyeGrid: (projection:FisheyeProjection, curves:[(axis:Int, path:[CGPoint])])?
     private var guideDrag: CanvasGuide?
     private var guideOriginal: [CanvasGuide]?
     private var moving: [(PaintLayer, CGPoint)] = []
@@ -747,7 +748,10 @@ final class DrawingView: NSView {
         }
         if perspectiveDrag != nil {
             movePerspectivePoint(to:location(event))
-            if let edited = perspectiveDrag?.ruler { painting.setPerspective(edited, action:"Move Vanishing Point") }
+            if let edited = perspectiveDrag?.ruler {
+                let action = edited.fisheye == nil ? "Move Vanishing Point" : "Adjust Fisheye Lens"
+                painting.setPerspective(edited,action:action)
+            }
             perspectiveDrag = nil
             needsDisplay = true
             return
@@ -1271,9 +1275,33 @@ final class DrawingView: NSView {
         needsDisplay = true
     }
 
+    func addFisheye() {
+        commitStroke()
+        let width = Double(painting.width), height = Double(painting.height)
+        let projection = FisheyeProjection(center:CGPoint(x:width/2,y:height/2), radius:max(16,width*0.43))
+        workspace.showAssistants = true
+        workspace.editSymmetry = false
+        workspace.editPerspective = true
+        painting.setPerspective(PerspectiveRuler(points:[],fisheye:projection),action:"Set Fisheye Ruler")
+        needsDisplay = true
+    }
+
+    func setFisheyeFieldOfView(_ degrees: Double) {
+        commitStroke()
+        guard var ruler = painting.perspective, var projection = ruler.fisheye else { return }
+        projection.fieldOfView = degrees
+        ruler.fisheye = projection
+        painting.setPerspective(ruler,action:"Change Fisheye Field of View")
+    }
+
+    private func perspectiveHandles(_ ruler: PerspectiveRuler) -> [CGPoint] {
+        guard let lens = ruler.fisheye else { return ruler.points }
+        return [lens.center,CGPoint(x:lens.center.x+lens.radius,y:lens.center.y)]
+    }
+
     private func beginPerspectiveEdit(at view: CGPoint) {
         guard let ruler = painting.perspective,
-              let index = ruler.points.firstIndex(where:{
+              let index = perspectiveHandles(ruler).firstIndex(where:{
                   let p = viewPoint($0)
                   return hypot(view.x-p.x,view.y-p.y) <= 12
               }) else { return }
@@ -1283,13 +1311,21 @@ final class DrawingView: NSView {
     private func movePerspectivePoint(to view: CGPoint) {
         guard var drag = perspectiveDrag else { return }
         let point = documentPoint(view)
-        drag.ruler.points[drag.index] = CGPoint(x:max(-65536,min(65536,point.x)),y:max(-65536,min(65536,point.y)))
+        let limited = CGPoint(x:max(-65536,min(65536,point.x)),y:max(-65536,min(65536,point.y)))
+        if var lens = drag.ruler.fisheye {
+            if drag.index == 0 { lens.center = limited }
+            else { lens.radius = max(16,min(65536,hypot(point.x-lens.center.x,point.y-lens.center.y))) }
+            drag.ruler.fisheye = lens
+        } else {
+            drag.ruler.points[drag.index] = limited
+        }
         perspectiveDrag = drag
         needsDisplay = true
     }
 
     private func drawPerspective(in context: CGContext) {
         guard let ruler = perspectiveDrag?.ruler ?? painting.perspective else { return }
+        if let lens = ruler.fisheye { drawFisheye(lens,in:context); return }
         let page = paper
         let furthestPoint = ruler.points.map {
             let view = viewPoint($0)
@@ -1340,6 +1376,43 @@ final class DrawingView: NSView {
                 context.setFillColor(colors[index].cgColor)
                 context.fillEllipse(in:handle)
                 context.setStrokeColor(NSColor.white.cgColor)
+                context.setLineWidth(1.4)
+                context.strokeEllipse(in:handle)
+            }
+        }
+    }
+
+    private func drawFisheye(_ lens: FisheyeProjection, in context: CGContext) {
+        if fisheyeGrid?.projection != lens {
+            fisheyeGrid = (lens,lens.grid().map { ($0.axis,$0.line.path(in:lens,segments:48)) })
+        }
+        let center = viewPoint(lens.center)
+        let radius = lens.radius*zoom
+        let ring = CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2)
+        let colors: [NSColor] = [.systemTeal,.systemBlue,.systemPurple]
+        context.saveGState()
+        context.clip(to:paper)
+        context.setLineWidth(1)
+        context.setStrokeColor(NSColor.systemTeal.withAlphaComponent(0.5).cgColor)
+        context.strokeEllipse(in:ring)
+        for curve in fisheyeGrid?.curves ?? [] {
+            context.setStrokeColor(colors[curve.axis].withAlphaComponent(curve.axis == 2 ? 0.18 : 0.32).cgColor)
+            context.addLines(between:curve.path.map(viewPoint))
+            context.strokePath()
+        }
+        if let curve = perspectiveStroke?.curve {
+            context.setStrokeColor(NSColor.systemPink.cgColor)
+            context.setLineWidth(1.5)
+            context.addLines(between:curve.path(in:lens,segments:72).map(viewPoint))
+            context.strokePath()
+        }
+        context.restoreGState()
+        if workspace.editPerspective {
+            for (index, point) in [center,viewPoint(CGPoint(x:lens.center.x+lens.radius,y:lens.center.y))].enumerated() {
+                let handle = CGRect(x:point.x-6,y:point.y-6,width:12,height:12)
+                context.setFillColor((index == 0 ? NSColor.systemTeal : .white).cgColor)
+                context.fillEllipse(in:handle)
+                context.setStrokeColor(NSColor.systemTeal.cgColor)
                 context.setLineWidth(1.4)
                 context.strokeEllipse(in:handle)
             }
