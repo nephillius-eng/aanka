@@ -134,13 +134,13 @@ enum LayerBlend: String, Codable, CaseIterable {
     }
 }
 
-enum LayerKind: String, Codable { case raster, vector, group }
+enum LayerKind: String, Codable { case raster, vector, group, text }
 enum LayerLabel: String, Codable, CaseIterable { case none, red, orange, yellow, green, blue, violet, gray }
 
 final class PaintLayer: Identifiable {
     let id: UUID
     var parent: UUID?
-    let kind: LayerKind
+    var kind: LayerKind
     var name: String
     var visible = true
     var locked = false
@@ -155,6 +155,10 @@ final class PaintLayer: Identifiable {
     var mask: [TileKey: Tile]?
     var maskDefault = UInt16.max
     var paths: [VectorPath] = []
+    var lettering: Lettering? {
+        didSet { letteringLayout = lettering.flatMap(LetteringLayout.init) }
+    }
+    private(set) var letteringLayout: LetteringLayout?
     var pixelFrame: CGRect?
     var maskFrame: CGRect?
 
@@ -181,6 +185,7 @@ final class PaintLayer: Identifiable {
         copy.mask = mask
         copy.maskDefault = maskDefault
         copy.paths = paths
+        copy.lettering = lettering
         copy.pixelFrame = pixelFrame
         copy.maskFrame = maskFrame
         return copy
@@ -190,7 +195,7 @@ final class PaintLayer: Identifiable {
 enum PaintTool: String, CaseIterable {
     case brush = "Brush", eraser = "Eraser", picker = "Eyedropper", hand = "Hand"
     case move = "Move", pen = "Pen", nodes = "Edit Nodes"
-    case select = "Selection", transform = "Transform"
+    case select = "Selection", transform = "Transform", text = "Text"
     var icon: String {
         switch self {
         case .brush: "paintbrush.pointed"
@@ -201,6 +206,7 @@ enum PaintTool: String, CaseIterable {
         case .pen: "pencil.tip.crop.circle"
         case .nodes: "point.topleft.down.to.point.bottomright.curvepath"
         case .select: "selection.pin.in.out"
+        case .text: "textformat"
         case .transform: "arrow.up.left.and.arrow.down.right"
         }
     }
@@ -215,6 +221,7 @@ enum PaintTool: String, CaseIterable {
         case .pen: "P"
         case .nodes: "A"
         case .select: "R"
+        case .text: "T"
         case .transform: "⌘T"
         }
     }

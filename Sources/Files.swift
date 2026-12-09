@@ -60,6 +60,7 @@ private struct StoredLayer: Codable {
     var maskLinked: Bool?
     var maskDefault: UInt16?
     var paths: [VectorPath]?
+    var lettering: Lettering?
     var pixelFrame: CGRect?
     var maskFrame: CGRect?
 
@@ -70,6 +71,7 @@ private struct StoredLayer: Codable {
         label = layer.label; clipped = layer.clipped
         mask = layer.mask?.map(StoredTile.init); maskEnabled = layer.maskEnabled
         maskDefault = layer.maskDefault; maskLinked = layer.maskLinked; paths = layer.paths
+        lettering = layer.lettering
         pixelFrame = layer.pixelFrame; maskFrame = layer.maskFrame
     }
 
@@ -84,6 +86,8 @@ private struct StoredLayer: Codable {
         layer.clipped = clipped ?? false; layer.maskEnabled = maskEnabled ?? true; layer.maskDefault = maskDefault ?? 65535
         layer.maskLinked = maskLinked ?? true
         layer.paths = paths ?? []
+        guard lettering?.valid != false, lettering == nil || layer.kind == .text else { throw DrawingFileError.invalid }
+        layer.lettering = lettering
         for rect in [pixelFrame, maskFrame].compactMap({ $0 }) {
             guard abs(rect.minX) <= 65536, abs(rect.minY) <= 65536,
                   rect.width <= 8192, rect.height <= 8192 else { throw DrawingFileError.invalid }

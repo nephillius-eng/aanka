@@ -68,6 +68,7 @@ final class Workspace: ObservableObject {
     @Published var transformError = false
     let shortcuts = CommandRegistry()
     weak var canvas: DrawingView?
+    var editLettering: ((CGPoint) -> Void)?
 
     private var presetKey: String {
         if let imported { return "abr/" + imported.id.uuidString }
@@ -614,6 +615,7 @@ final class DrawingView: NSView {
         guard cursorPoint != nil else { return }
         if dragging { NSCursor.closedHand.set() }
         else if space || workspace.tool == .hand { NSCursor.openHand.set() }
+        else if workspace.tool == .text { NSCursor.iBeam.set() }
         else { NSCursor.crosshair.set() }
     }
 
@@ -694,6 +696,10 @@ final class DrawingView: NSView {
         }
         if workspace.tool == .move, paper.contains(point) { beginMove(at: point); return }
         if paper.contains(point), workspace.tool == .pen { addPenPoint(at: point, closeOnStart: event.clickCount > 1); return }
+        if paper.contains(point), workspace.tool == .text {
+            workspace.editLettering?(documentPoint(point))
+            return
+        }
         if paper.contains(point), workspace.tool == .nodes { beginNodeEdit(at: point); return }
         if event.modifierFlags.contains(.option) || workspace.tool == .picker {
             sampling = true
@@ -918,6 +924,7 @@ final class DrawingView: NSView {
             case .move: changeTool(.move)
             case .pen: changeTool(.pen)
             case .nodes: changeTool(.nodes)
+            case .text: changeTool(.text)
             case .select: changeTool(.select)
             case .quickMask: toggleQuickMask()
             case .mirror: workspace.mirror()

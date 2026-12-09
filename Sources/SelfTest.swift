@@ -878,3 +878,56 @@ func runGeometricRulerChecks() throws {
     painting.undo()
     try check(layer.tiles.isEmpty && painting.geometricRuler == curve, "Undo removes paint before ruler geometry")
 }
+
+func runLetteringChecks() throws {
+    func check(_ value: @autoclosure () -> Bool,_ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    let attributes: [NSAttributedString.Key:Any] = [.font:NSFont.boldSystemFont(ofSize:32),
+        .foregroundColor:Pigment(0xB32822).color]
+    let source = NSMutableAttributedString(string:"Ink + Lettering",attributes:attributes)
+    source.addAttributes([.font:NSFont.systemFont(ofSize:24),.foregroundColor:Pigment(0x205090).color,
+                          .kern:NSNumber(value:2)],range:NSRange(location:6,length:9))
+    let text = Lettering(source,origin:CGPoint(x:18,y:12),wrapWidth:128,defaultColor:Pigment(0))
+    try check(text.valid && text.runs.count == 2 && text.runs.last?.tracking == 2 &&
+              text.runs.first?.color == 0xB32822 && text.runs.last?.color == 0x205090,
+              "Lettering stores mixed fonts, color, and tracking")
+    let unwrapped = Lettering(source,origin:text.origin,wrapWidth:nil,defaultColor:Pigment(0))
+    guard let bounded = LetteringLayout(text), let open = LetteringLayout(unwrapped) else {
+        throw TestFailure(description:"Lettering produces a Core Text frame")
+    }
+    try check(bounded.bounds.width == 128 && open.bounds.width > bounded.bounds.width &&
+              bounded.bounds.height > open.bounds.height, "Word wrapping increases height while keeping the frame width")
+
+    let painting = Painting()
+    let layer = PaintLayer("Lettering",kind:.text)
+    layer.lettering = text
+    layer.offset = CGPoint(x:11,y:6)
+    painting.reset(width:250,height:190,layers:[layer],url:nil,clean:true,depth:16)
+    let area = CGRect(x:0,y:0,width:250,height:190)
+    let keys = SelectionMask.keys(in:area)
+    let originals = keys.map { painting.renderedTile($0) }
+    var red = 0, blue = 0
+    for tile in originals.compactMap({$0}) {
+        for index in stride(from:0,to:tileByteCount,by:4) where tile.channel(index+3)>0 {
+            if tile.channel(index)>tile.channel(index+2) { red += 1 }
+            if tile.channel(index+2)>tile.channel(index) { blue += 1 }
+        }
+    }
+    try check(red>100 && blue>100, "The 16-bit compositor renders both text colors")
+    try painting.rasterizeText(layer)
+    try check(layer.kind == .raster && layer.lettering == nil && !layer.tiles.isEmpty,
+              "Rasterizing leaves a paintable layer")
+    let raster = keys.map { painting.renderedTile($0) }
+    try check(zip(originals,raster).allSatisfy { first,second in
+        (0..<tileByteCount).allSatisfy { (first?.channel($0) ?? 0) == (second?.channel($0) ?? 0) }
+    }, "Rasterizing preserves visible pixels across tile boundaries")
+    painting.undo()
+    try check(layer.kind == .text && layer.lettering == text, "Undo restores editable lettering")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".aanka")
+    defer { try? FileManager.default.removeItem(at:url) }
+    try DrawingFiles.save(painting,to:url)
+    let reopened = try DrawingFiles.load(url)
+    try check(reopened.layers.first?.lettering == text && reopened.layers.first?.offset == layer.offset,
+              "Native round-trip preserves editable runs and placement")
+}

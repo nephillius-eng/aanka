@@ -234,7 +234,7 @@ enum PSDCodec {
                     let offset = painting.absoluteOffset(layer)
                     let topLeft = CGPoint(x: offset.x.rounded(), y: offset.y.rounded())
                     var tiles = layer.tiles
-                    if layer.kind == .vector, let bounds = painting.contentBounds(layer) {
+                    if (layer.kind == .vector || layer.kind == .text), let bounds = painting.contentBounds(layer) {
                         let local = bounds.offsetBy(dx: -offset.x, dy: -offset.y).integral
                         let first = tileAddress(Int(local.minX), Int(local.minY)).key
                         let last = tileAddress(Int(local.maxX), Int(local.maxY)).key

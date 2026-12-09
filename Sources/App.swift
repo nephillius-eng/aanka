@@ -33,6 +33,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                   actions: self, floating: panel))
         }
         self.window = window
+        workspace.editLettering = { [weak self] in self?.placeOrEditText(at:$0) }
         tabletMonitor = NSEvent.addLocalMonitorForEvents(matching:[
             .tabletPoint, .tabletProximity, .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp
         ]) { [weak self] event in
@@ -126,6 +127,8 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item("Add Raster Layer", #selector(addLayer), command: .addLayer, in: layer)
         item("Add Group", #selector(addGroup), command: .addGroup, in: layer)
         item("Add Vector Layer", #selector(addVectorLayer), in: layer)
+        item("Edit Text Layer…", #selector(editActiveText), in: layer)
+        item("Rasterize Text Layer", #selector(rasterizeActiveText), in: layer)
         item("Duplicate Layer", #selector(duplicateLayer), in: layer)
         item("Delete Layer", #selector(deleteLayer), in: layer)
 
@@ -208,7 +211,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc func undo() {
-        if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.undoManager?.canUndo == true {
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable {
             editor.undoManager?.undo()
             return
         }
@@ -218,7 +221,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc func redo() {
-        if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.undoManager?.canRedo == true {
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable {
             editor.undoManager?.redo()
             return
         }
@@ -315,6 +318,38 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @objc func addLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.addLayer() }
     @objc func addGroup() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.addLayer(kind: .group) }
+    private func placeOrEditText(at point: CGPoint) {
+        if let layer = painting.layers.reversed().first(where:{
+            $0.kind == .text && painting.editable($0) && (painting.contentBounds($0)?.contains(point) ?? false)
+        }) {
+            painting.select(layer)
+            editActiveText()
+            return
+        }
+        let editor = LetteringEditor()
+        guard var value = editor.edit(nil,origin:point,defaultWidth:max(16,min(420,Double(painting.width)-point.x)),
+                                      pigment:workspace.pigment) else { return }
+        let title = value.content.split(whereSeparator:\.isNewline).first.map { String($0.prefix(36)) } ?? "Text"
+        let layer = PaintLayer(title,kind:.text)
+        painting.addLayer(layer,kind:.text,prepare:{ offset in
+            value.origin = CGPoint(x:point.x-offset.x,y:point.y-offset.y)
+            layer.lettering = value
+        })
+    }
+
+    @objc func editActiveText() {
+        guard let layer = painting.activeLayer, painting.editable(layer), let content = layer.lettering,
+              let value = LetteringEditor().edit(content,origin:content.origin,defaultWidth:420,pigment:workspace.pigment)
+        else { return }
+        painting.change(layer,\.lettering,value,action:"Edit Text")
+    }
+
+    @objc func rasterizeActiveText() {
+        guard let layer = painting.activeLayer, painting.editable(layer), layer.kind == .text else { return }
+        do { try painting.rasterizeText(layer) }
+        catch { present(error) }
+    }
+
     @objc func addVectorLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.addLayer(kind: .vector) }
     func align(_ action: AlignmentAction) { workspace.canvas?.commitStroke(); painting.align(action, target: workspace.alignmentTarget) }
 
@@ -550,8 +585,8 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         workspace.canvas?.discardTransform()
         workspace.canvas?.finishPath(closed: false)
         workspace.canvas?.commitStroke()
-        if painting.layers.contains(where: { $0.kind == .vector && !$0.paths.isEmpty }),
-           !confirm("Rasterize vector layers for PSD?", details: "Aanka will export the paths as pixels in the PSD copy.",
+        if painting.layers.contains(where: { ($0.kind == .vector && !$0.paths.isEmpty) || $0.lettering != nil }),
+           !confirm("Rasterize vector and text layers for PSD?", details: "Aanka will export paths and text as pixels in the PSD copy.",
                     button: "Export PSD") { return }
         guard let url = exportLocation(type: psdType, extension: "psd") else { return }
         do { try PSDCodec.write(painting, to: url) }
@@ -566,6 +601,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             return
         }
         var warnings: [String] = []
+        if painting.layers.contains(where: { $0.lettering != nil }) { warnings.append("Text layers will be omitted.") }
         if painting.layers.contains(where: { $0.kind == .raster && !$0.tiles.isEmpty }) { warnings.append("Raster layers will be omitted.") }
         if painting.layers.contains(where: { $0.kind != .raster && ($0.mask != nil || $0.clipped || ($0.blend != .normal && $0.blend != .pass)) }) {
             warnings.append("Layer masks, clipping, and blend modes will be omitted.")
@@ -677,10 +713,10 @@ extension AankaDelegate: NSMenuItemValidation {
         case #selector(toggleGuides): menuItem.state = workspace.showGuides ? .on : .off; return true
         case #selector(toggleSnap): menuItem.state = workspace.snap ? .on : .off; return true
         case #selector(undo):
-            if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.undoManager?.canUndo == true { return true }
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable { return true }
             return painting.canUndo
         case #selector(redo):
-            if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.undoManager?.canRedo == true { return true }
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable { return true }
             return painting.canRedo
         case #selector(deleteLayer): return painting.layers.count > 1
         default: return true

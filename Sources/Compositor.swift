@@ -115,7 +115,7 @@ struct TileCompositor {
             stack(painting.children(of: layer.id), parentOrigin: origin, over: &result)
             return result
         }
-        if layer.kind == .vector { return vectorPixels(layer, origin: origin) }
+        if layer.kind == .vector || layer.kind == .text { return vectorPixels(layer, origin: origin) }
         let x = key.x * tileSize - Int(origin.x.rounded())
         let y = key.y * tileSize - Int(origin.y.rounded())
         let first = tileAddress(x, y).key
@@ -149,7 +149,10 @@ struct TileCompositor {
         }
         let depth = painting.depth
         let bitmapInfo = depth == 16 ? rasterInfo.union(.byteOrder16Little) : rasterInfo
-        guard !relevant.isEmpty, let context = CGContext(data: nil, width: tileSize, height: tileSize,
+        let lettering = layer.letteringLayout.flatMap {
+            key.rect.intersects($0.bounds.offsetBy(dx:origin.x,dy:origin.y)) ? $0 : nil
+        }
+        guard !relevant.isEmpty || lettering != nil, let context = CGContext(data: nil, width: tileSize, height: tileSize,
             bitsPerComponent: depth, bytesPerRow: tileSize * (depth / 2), space: painting.colorSpace,
             bitmapInfo: bitmapInfo.rawValue), let bytes = context.data else { return nil }
         context.translateBy(x: origin.x - key.rect.minX, y: key.rect.maxY - origin.y)
@@ -169,6 +172,7 @@ struct TileCompositor {
                 context.strokePath()
             }
         }
+        lettering?.draw(in:context)
         if depth == 16 {
             let words = bytes.assumingMemoryBound(to: UInt16.self)
             return clearTile.indices.map { index in

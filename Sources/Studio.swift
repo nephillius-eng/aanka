@@ -160,6 +160,10 @@ struct Studio: View {
                 if workspace.quickMask {
                     Button("Exit Quick Mask") { workspace.canvas?.toggleQuickMask() }
                 } else if painting.paintingMask { Text("Layer Mask").foregroundStyle(accent) }
+            } else if workspace.tool == .text {
+                Text("Click the canvas to add or edit text").foregroundStyle(secondaryInk)
+                Button("Edit Selected Text") { actions.editActiveText() }
+                    .disabled(painting.activeLayer?.lettering == nil)
             } else if workspace.tool == .select {
                 selectionOptions
             } else if workspace.tool == .transform {
@@ -669,7 +673,7 @@ struct Studio: View {
                     Text(layer.name).font(.system(size: 11, weight: selected ? .semibold : .regular)).lineLimit(1)
                     HStack(spacing: 5) {
                         if layer.kind != .raster {
-                            Image(systemName: layer.kind == .group ? "folder" : "point.topleft.down.to.point.bottomright.curvepath")
+                            Image(systemName: layer.kind == .group ? "folder" : layer.kind == .text ? "textformat" : "point.topleft.down.to.point.bottomright.curvepath")
                         }
                         if layer.clipped { Image(systemName: "arrow.turn.down.right") }
                         if painting.keyLayer == layer.id { Image(systemName: "key.fill").foregroundStyle(accent) }

@@ -173,7 +173,7 @@ enum SVGWriter {
         }
         func visit(_ parent: UUID?, indent: String) {
             for layer in drawing.children(of: parent) {
-                if layer.kind == .raster { continue }
+                if layer.kind == .raster || layer.kind == .text { continue }
                 let offset = point(layer.offset)
                 lines.append("\(indent)<g aria-label=\"\(escape(layer.name))\" transform=\"translate(\(offset))\" opacity=\"\(number(layer.opacity))\"\(layer.visible ? "" : " display=\"none\"")>")
                 for path in layer.paths {

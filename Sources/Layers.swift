@@ -163,9 +163,9 @@ extension Painting {
         })
     }
 
-    func addLayer(_ supplied: PaintLayer? = nil, kind: LayerKind = .raster) {
+    func addLayer(_ supplied: PaintLayer? = nil, kind: LayerKind = .raster, prepare: ((CGPoint) -> Void)? = nil) {
         var number = 1
-        let prefix = kind == .group ? "Group" : kind == .vector ? "Vector" : "Layer"
+        let prefix = kind == .group ? "Group" : kind == .vector ? "Vector" : kind == .text ? "Text" : "Layer"
         while layers.contains(where: { $0.name == "\(prefix) \(number)" }) { number += 1 }
         let layer = supplied ?? PaintLayer("\(prefix) \(number)", kind: kind)
         let active = activeLayer
@@ -178,6 +178,7 @@ extension Painting {
             let index = group == nil && layer.parent == active?.parent
                 ? layers.firstIndex { $0.id == selected }.map { $0 + 1 } : nil
             layers.insert(layer, at: index ?? layers.count)
+            prepare?(absoluteOffset(layer))
             selected = layer.id
             additional.removeAll()
         }
@@ -282,6 +283,7 @@ extension Painting {
                 bounds.map { $0.union(child) } ?? child
             }
         }
+        if layer.kind == .text { return layer.letteringLayout?.bounds.offsetBy(dx:offset.x,dy:offset.y) }
         if layer.kind == .vector {
             return layer.paths.filter { $0.nodes.count > 1 }.map {
                 $0.shape.boundingBoxOfPath.insetBy(dx: -$0.width / 2, dy: -$0.width / 2)

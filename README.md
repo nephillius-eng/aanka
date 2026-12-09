@@ -36,6 +36,12 @@ Use **R** for marquee, lasso, or color selection. Shift adds, Option subtracts, 
 
 Use **⌘T** on raster artwork for Free Transform. Drag inside the box to move, drag a corner to scale, or use the rotation handle. Shift constrains proportions or rotation, and Option skews a free-transform edge. Choose Perspective for independent corners, or Warp for a 3 × 3 control lattice. The options bar can transform only the selection outline. Press Return to apply or Escape to cancel.
 
+## Lettering
+
+Press **T** and click the canvas to add text. Select a range in the editor and use **Apply Style** to mix fonts, sizes, and colors. The editor supports bold and italic faces, alignment, tracking, line spacing, and optional wrapping to a width in canvas pixels. Click a text layer on the canvas with the Text tool or use **Layer → Edit Text Layer** to revise it.
+
+Text stays editable in the native drawing. **Layer → Rasterize Text Layer** converts it to paint and can be undone. PNG renders the text, and PSD export offers a rasterized copy. SVG path export omits text.
+
 ## Files
 
 Save editable drawings as `.aanka`. The app opens version 1 archives and writes version 2. Use **Export** for PNG, layered PSD, and SVG paths. PNG supports 8-bit and 16-bit RGBA and RGB ICC profiles. SVG import rasterizes at a chosen size. SVG export writes paths from vector layers.
