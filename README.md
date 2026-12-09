@@ -1,0 +1,41 @@
+# Aanka 0.4.1
+
+A native Apple Silicon illustration workspace. The app can launch on macOS 13 or later. The bundled layered PSD codec requires macOS 15 or later.
+
+## Build and test
+
+With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.4.1.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
+
+Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fixtures` to check actual Photoshop PSD and ABR files alongside the synthetic format and raster tests.
+
+## Workspace
+
+- Drag a panel by its grip to another dock. Drag outside the main window to float it, or use the panel’s placement menu. **Window** contains the panel list and workspace save, restore, and reset commands.
+- Use **V** for Move, **P** for Pen, and **A** for Edit Nodes. Use **B**, **E**, **I**, and **H** for Brush, Eraser, Eyedropper, and Hand. **Edit → Keyboard Shortcuts** changes the bindings.
+- Use Command-click to toggle a layer in the selection and Shift-click to select a range. Use a layer’s context menu to set its color label, set it as the key layer, clip it to the layer below, or manage its mask. Select the mask thumbnail to paint its grayscale coverage.
+- Drag guides from the rulers. Set alignment targets in the Move options bar and toggle grid, guides, and snapping in the ruler menu. Hover over an alignment icon to see its command.
+- Use **File → Import Photoshop Brushes** for ABR packs. Edit size and spacing from an imported preset’s context menu.
+
+## Brushes
+
+The Brush Presets dock shows a rendered stroke for each preset. Its Brush Settings dock shows the active profile and a larger sample that updates as controls change. Switch among the ten engines from Brush Presets or the Engine picker. Position stabilization, pressure smoothing, dynamics curves, and taper are independent. Brush Settings edits are stored per preset.
+
+Color Smudge has Smearing and Dulling modes. ABR import now maps supported pressure, tilt, direction, flow, and dual-tip metadata. Photoshop-only tip physics and unsupported features are reported at import.
+
+## Pen tablet
+
+Use the tablet vendor's macOS driver. Aanka takes pressure and tilt from AppKit tablet events, and switches to the eraser while a driver-reported eraser tip is in use. **View → Tablet Input Monitor** shows the accepted pen samples, pressure range, and peak tilt as you draw. Reset clears the readings. Pressure and tilt can be assigned to individual brush parameters from **Brush Settings → Dynamics Curves**.
+
+## Selection and transform
+
+Use **R** for marquee, lasso, or color selection. Shift adds, Option subtracts, and Shift-Option intersects. The Selection menu refines edges, inverts coverage, clears selected pixels, and manages named channels. Use **Q** for Quick Mask and paint with black or white to reduce or restore selection coverage.
+
+Use **⌘T** on raster artwork for Free Transform. Drag inside the box to move, drag a corner to scale, or use the rotation handle. Shift constrains proportions or rotation, and Option skews a free-transform edge. Choose Perspective for independent corners, or Warp for a 3 × 3 control lattice. The options bar can transform only the selection outline. Press Return to apply or Escape to cancel.
+
+## Files
+
+Save editable drawings as `.aanka`. The app opens version 1 archives and writes version 2. Use **Export** for PNG, layered PSD, and SVG paths. PNG supports 8-bit and 16-bit RGBA and RGB ICC profiles. SVG import rasterizes at a chosen size. SVG export writes paths from vector layers.
+
+PSD exchange covers 8-bit and 16-bit RGB pixel layers, groups, pixel masks, clipping, the layer-record blend modes, and an embedded composite. The importer preflights unsupported Photoshop-only features and can offer a flattened copy when the embedded composite is readable. ABR import converts brush tips and supported preset settings. Photoshop-only dynamics, textures, and dual-brush behavior are reported during import when applicable.
+
+The bundled PSD helper uses [PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI), [NumPy](https://numpy.org/), and [Python Build Standalone](https://github.com/astral-sh/python-build-standalone). Their package license notices accompany the app runtime.

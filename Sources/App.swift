@@ -1,0 +1,688 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    let workspace = Workspace()
+    let docks = DockLayout()
+    private var shortcutsWindow: NSWindow?
+    private var tabletMonitor: Any?
+    private weak var selectionMenu: NSMenu?
+    private var rasterizer: SVGRasterizer?
+    private let psdType = UTType(filenameExtension: "psd") ?? .image
+    private let abrType = UTType(filenameExtension: "abr") ?? UTType(filenameExtension: "abr", conformingTo: .data) ?? .data
+    private var painting: Painting { workspace.painting }
+    private var window: NSWindow?
+    private var pendingURL: URL?
+    private var closing = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1216, height: 828),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = "Aanka"
+        window.minSize = CGSize(width: 820, height: 590)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.backgroundColor = NSColor(srgbRed: 0.125, green: 0.122, blue: 0.139, alpha: 1)
+        window.contentViewController = NSHostingController(rootView: Studio(workspace: workspace, painting: painting, docks: docks, actions: self))
+        docks.makeContent = { [weak self] panel in
+            guard let self else { return AnyView(EmptyView()) }
+            return AnyView(Studio(workspace: self.workspace, painting: self.painting, docks: self.docks,
+                                  actions: self, floating: panel))
+        }
+        self.window = window
+        tabletMonitor = NSEvent.addLocalMonitorForEvents(matching:[
+            .tabletPoint, .tabletProximity, .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp
+        ]) { [weak self] event in
+            guard let self, let window = self.window, window.isKeyWindow,
+                  event.window == nil || event.window === window, let canvas = self.workspace.canvas else { return event }
+            if event.type == .tabletProximity || (event.type != .tabletPoint && event.subtype == .tabletProximity) {
+                canvas.tabletProximityChanged(event)
+            } else if event.type == .tabletPoint {
+                canvas.tabletPointReceived(event)
+            }
+            return event
+        }
+        configureMenu()
+        if let screen = window.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            window.setContentSize(CGSize(width: max(830, min(1216, visible.width - 70)),
+                                         height: max(590, min(828, visible.height - 98))))
+        }
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        docks.restore()
+        if let pendingURL { open(pendingURL); self.pendingURL = nil }
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async { [weak self] in self?.workspace.canvas?.fit() }
+    }
+
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        guard let path = filenames.first else { return }
+        let url = URL(fileURLWithPath: path)
+        if window == nil { pendingURL = url }
+        else { open(url) }
+        sender.reply(toOpenOrPrint: .success)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if notification.object as? NSWindow === window { workspace.canvas?.commitStroke() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let tabletMonitor { NSEvent.removeMonitor(tabletMonitor) }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        workspace.canvas?.commitStroke()
+        closing = confirmReplacement()
+        return closing
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if closing { return .terminateNow }
+        workspace.canvas?.commitStroke()
+        return confirmReplacement() ? .terminateNow : .terminateCancel
+    }
+
+    private func configureMenu() {
+        let bar = NSMenu()
+        NSApp.mainMenu = bar
+        let application = menu("Aanka", in: bar)
+        application.addItem(withTitle: "About Aanka", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        application.addItem(.separator())
+        application.addItem(withTitle: "Quit Aanka", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let file = menu("File", in: bar)
+        item("New Drawing…", #selector(newDrawing), command: .new, in: file)
+        item("Open…", #selector(openDrawing), command: .open, in: file)
+        item("Import Image as Layer…", #selector(importImage), command: .importImage, in: file)
+        item("Import Photoshop Brushes…", #selector(importBrushes), command: .importBrush, in: file)
+        file.addItem(.separator())
+        item("Save", #selector(saveDrawing), command: .save, in: file)
+        item("Save As…", #selector(saveAs), command: .saveAs, in: file)
+        item("Export PNG…", #selector(exportPNG), command: .exportPNG, in: file)
+        item("Export Photoshop PSD…", #selector(exportPSD), command: .exportPSD, in: file)
+        item("Export SVG Paths…", #selector(exportSVG), command: .exportSVG, in: file)
+        file.addItem(.separator())
+        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
+        let edit = menu("Edit", in: bar)
+        item("Undo", #selector(undo), command: .undo, in: edit)
+        item("Redo", #selector(redo), command: .redo, in: edit)
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+
+
+        edit.addItem(.separator())
+        item("Keyboard Shortcuts…", #selector(showShortcuts), in: edit)
+        let layer = menu("Layer", in: bar)
+        item("Add Raster Layer", #selector(addLayer), command: .addLayer, in: layer)
+        item("Add Group", #selector(addGroup), command: .addGroup, in: layer)
+        item("Add Vector Layer", #selector(addVectorLayer), in: layer)
+        item("Duplicate Layer", #selector(duplicateLayer), in: layer)
+        item("Delete Layer", #selector(deleteLayer), in: layer)
+
+        let alignItem = NSMenuItem(title: "Align and Distribute", action: nil, keyEquivalent: "")
+        let alignMenu = NSMenu(title: alignItem.title)
+        for (index, action) in AlignmentAction.allCases.enumerated() {
+            let item = alignMenu.addItem(withTitle: action.rawValue, action: #selector(alignFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+        }
+        alignItem.submenu = alignMenu
+        layer.addItem(alignItem)
+
+        let selection = menu("Selection", in: bar)
+        item("Select All", #selector(selectEntireCanvas), command: .selectAll, in: selection)
+        item("Deselect", #selector(deselect), command: .deselect, in: selection)
+        item("Reselect", #selector(reselect), command: .reselect, in: selection)
+        item("Inverse Selection", #selector(inverseSelection), command: .inverseSelection, in: selection)
+        selection.addItem(.separator())
+        item("Free Transform", #selector(transformSelection), command: .transform, in: selection)
+        item("Quick Mask", #selector(quickMask), in: selection)
+        for (index, action) in SelectionRefinement.allCases.enumerated() {
+            let item = selection.addItem(withTitle: action.rawValue + "…", action: #selector(refineSelection(_:)), keyEquivalent: "")
+            item.target = self; item.tag = index
+        }
+        selection.addItem(.separator())
+        item("Clear Pixels Inside Selection", #selector(clearSelectedPixels), in: selection)
+        item("Save Selection to Channel…", #selector(saveSelection), in: selection)
+        selection.addItem(NSMenuItem(title:"Load Selection Channel", action:nil,keyEquivalent:""))
+        selection.addItem(NSMenuItem(title:"Delete Selection Channel", action:nil,keyEquivalent:""))
+        self.selectionMenu = selection
+        selection.delegate = self
+
+        let view = menu("View", in: bar)
+        item("Fit Canvas", #selector(fit), command: .fit, in: view)
+        item("Actual Size", #selector(actualSize), command: .actual, in: view)
+        item("Zoom In", #selector(zoomIn), command: .zoomIn, in: view)
+        item("Zoom Out", #selector(zoomOut), command: .zoomOut, in: view)
+        item("Mirror Canvas", #selector(mirror), command: .mirror, in: view)
+        item("Show Rulers", #selector(toggleRulers), in: view)
+        item("Show Guides", #selector(toggleGuides), in: view)
+        item("Show Grid", #selector(toggleGrid), in: view)
+        item("Enable Snapping", #selector(toggleSnap), in: view)
+        item("Tablet Input Monitor", #selector(toggleTabletMonitor), in: view)
+        view.addItem(.separator())
+        view.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+            .keyEquivalentModifierMask = [.command, .control]
+        let windows = menu("Window", in: bar)
+        NSApp.windowsMenu = windows
+        for (index, panel) in StudioPanel.allCases.enumerated() {
+            let item = windows.addItem(withTitle: panel.rawValue, action: #selector(revealPanel(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+        }
+        windows.addItem(.separator())
+        item("Save Workspace", #selector(saveWorkspace), in: windows)
+        item("Load Saved Workspace", #selector(loadWorkspace), in: windows)
+        item("Reset Workspace", #selector(resetWorkspace), in: windows)
+
+    }
+
+    @objc private func toggleTabletMonitor() {
+        workspace.showTabletInput.toggle()
+    }
+
+    private func menu(_ title: String, in bar: NSMenu) -> NSMenu {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: title)
+        bar.addItem(item)
+        item.submenu = menu
+        return menu
+    }
+
+    private func item(_ title: String, _ selector: Selector, key: String = "",
+                      modifiers: NSEvent.ModifierFlags = .command, command: StudioCommand? = nil, in menu: NSMenu) {
+        let item = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
+        item.target = self
+        item.keyEquivalentModifierMask = modifiers
+        if let command { workspace.shortcuts.bindMenu(item, to: command) }
+    }
+
+    @objc func undo() {
+        if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.undoManager?.canUndo == true {
+            editor.undoManager?.undo()
+            return
+        }
+        workspace.canvas?.commitStroke()
+        workspace.canvas?.discardTransform()
+        painting.undo()
+    }
+
+    @objc func redo() {
+        if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.undoManager?.canRedo == true {
+            editor.undoManager?.redo()
+            return
+        }
+        workspace.canvas?.commitStroke()
+        workspace.canvas?.discardTransform()
+        painting.redo()
+    }
+
+    @objc private func selectEntireCanvas() {
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable { editor.selectAll(nil); return }
+        workspace.canvas?.discardTransform()
+        let all = SelectionMask(width:painting.width,height:painting.height,defaultCoverage:255)
+        painting.setSelection(all, action:"Select All")
+    }
+    @objc func deselect() {
+        workspace.canvas?.discardTransform()
+        painting.setSelection(nil, action:"Deselect")
+    }
+    @objc private func reselect() {
+        workspace.canvas?.discardTransform()
+        if let selection = painting.lastSelection { painting.setSelection(selection, action:"Reselect") }
+    }
+    @objc private func inverseSelection() {
+        workspace.canvas?.discardTransform()
+        let mask = painting.selection ?? SelectionMask(width:painting.width,height:painting.height,defaultCoverage:255)
+        painting.setSelection(mask.inverted(), action:"Inverse Selection")
+    }
+    @objc private func transformSelection() {
+        workspace.transformMode = .free
+        workspace.transformOutlineOnly = false
+        workspace.canvas?.changeTool(.transform)
+        window?.makeFirstResponder(workspace.canvas)
+    }
+    @objc private func quickMask() { workspace.canvas?.toggleQuickMask() }
+    @objc private func clearSelectedPixels() {
+        workspace.canvas?.discardTransform()
+        painting.deleteSelectedPixels()
+    }
+    @objc private func refineSelection(_ item: NSMenuItem) {
+        workspace.canvas?.discardTransform()
+        guard let mask = painting.selection, SelectionRefinement.allCases.indices.contains(item.tag) else { return }
+        let action = SelectionRefinement.allCases[item.tag]
+        let alert = NSAlert()
+        alert.messageText = action.rawValue + " Selection"
+        alert.informativeText = "Radius in pixels"
+        alert.addButton(withTitle:"Apply"); alert.addButton(withTitle:"Cancel")
+        let field = NSTextField(string:"4")
+        field.frame = CGRect(x:0,y:0,width:135,height:24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        painting.setSelection(mask.refined(action, radius: field.integerValue), action:action.rawValue + " Selection")
+    }
+    @objc private func saveSelection() {
+        workspace.canvas?.discardTransform()
+        guard painting.selectionChannels.count < 32, painting.selection?.isEmpty == false else { return }
+        let alert = NSAlert()
+        alert.messageText = "Save Selection Channel"
+        alert.addButton(withTitle:"Save"); alert.addButton(withTitle:"Cancel")
+        let field = NSTextField(string:"Selection \(painting.selectionChannels.count + 1)")
+        field.frame = CGRect(x:0,y:0,width:195,height:24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !name.isEmpty { painting.saveSelectionChannel(String(name.prefix(150))) }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === selectionMenu else { return }
+        for (name, action) in [("Load Selection Channel", #selector(loadSelectionChannel(_:))),
+                               ("Delete Selection Channel", #selector(deleteSelectionChannel(_:)))] {
+            let submenu = NSMenu(title:name)
+            if painting.selectionChannels.isEmpty {
+                let empty = NSMenuItem(title:"No Saved Channels",action:nil,keyEquivalent:"")
+                empty.isEnabled = false
+                submenu.addItem(empty)
+            }
+            for channel in painting.selectionChannels {
+                let item = submenu.addItem(withTitle:channel.name,action:action,keyEquivalent:"")
+                item.target = self; item.representedObject = channel.id
+            }
+            menu.item(withTitle:name)?.submenu = submenu
+        }
+    }
+    @objc private func loadSelectionChannel(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? UUID, let channel = painting.selectionChannels.first(where:{ $0.id == id }) else { return }
+        workspace.canvas?.discardTransform()
+        painting.setSelection(channel.mask, action:"Load Selection Channel")
+    }
+    @objc private func deleteSelectionChannel(_ item: NSMenuItem) {
+        if let id = item.representedObject as? UUID { painting.removeSelectionChannel(id) }
+    }
+
+    @objc func addLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.addLayer() }
+    @objc func addGroup() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.addLayer(kind: .group) }
+    @objc func addVectorLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.addLayer(kind: .vector) }
+    func align(_ action: AlignmentAction) { workspace.canvas?.commitStroke(); painting.align(action, target: workspace.alignmentTarget) }
+
+    @objc private func alignFromMenu(_ sender: NSMenuItem) {
+        if AlignmentAction.allCases.indices.contains(sender.tag) { align(AlignmentAction.allCases[sender.tag]) }
+    }
+    @objc private func toggleRulers() { workspace.rulers.toggle(); workspace.canvas?.needsDisplay = true }
+    @objc private func toggleGuides() { workspace.showGuides.toggle(); workspace.canvas?.needsDisplay = true }
+    @objc private func toggleGrid() { workspace.showGrid.toggle(); workspace.canvas?.needsDisplay = true }
+    @objc private func toggleSnap() { workspace.snap.toggle() }
+    @objc private func revealPanel(_ sender: NSMenuItem) {
+        if StudioPanel.allCases.indices.contains(sender.tag) { docks.reveal(StudioPanel.allCases[sender.tag]) }
+    }
+    @objc private func saveWorkspace() { docks.savePreset() }
+    @objc private func loadWorkspace() { docks.usePreset() }
+    @objc private func resetWorkspace() { docks.reset() }
+    @objc private func showShortcuts() {
+        if let shortcutsWindow { shortcutsWindow.makeKeyAndOrderFront(nil); return }
+        let panel = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 580, height: 510),
+            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel.title = "Keyboard Shortcuts"
+        panel.isReleasedWhenClosed = false
+        panel.contentViewController = NSHostingController(rootView: ShortcutEditor(registry: workspace.shortcuts))
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        shortcutsWindow = panel
+    }
+
+    @objc private func duplicateLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.duplicateLayer() }
+    @objc private func deleteLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.removeLayer() }
+    @objc private func fit() { workspace.canvas?.fit() }
+    @objc private func actualSize() { workspace.canvas?.setZoom(1) }
+    @objc private func zoomIn() { workspace.canvas?.changeZoom(1.25) }
+    @objc private func zoomOut() { workspace.canvas?.changeZoom(0.8) }
+    @objc private func mirror() { workspace.mirror() }
+
+    @objc func newDrawing() {
+        let alert = NSAlert()
+        alert.messageText = "New Drawing"
+        alert.informativeText = "Choose a canvas size in pixels."
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        let widthLabel = NSTextField(labelWithString: "Width")
+        let heightLabel = NSTextField(labelWithString: "Height")
+        let width = NSTextField(string: "1600")
+        let height = NSTextField(string: "1100")
+        width.frame.size.width = 96
+        height.frame.size.width = 96
+        let depth = NSPopUpButton(frame: .zero, pullsDown: false)
+        depth.addItems(withTitles: ["8-bit RGB", "16-bit RGB"])
+        let grid = NSGridView(views: [[widthLabel, width], [heightLabel, height], [NSTextField(labelWithString: "Color"), depth]])
+        grid.columnSpacing = 12
+        grid.rowSpacing = 8
+        grid.frame = CGRect(x: 0, y: 0, width: 188, height: 92)
+        alert.accessoryView = grid
+        alert.window.initialFirstResponder = width
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard (1...DrawingFiles.maximumSide).contains(width.integerValue),
+              (1...DrawingFiles.maximumSide).contains(height.integerValue)
+        else { present(DrawingFileError.tooLarge); return }
+        workspace.canvas?.commitStroke()
+        guard confirmReplacement() else { return }
+        painting.reset(width: width.integerValue, height: height.integerValue,
+                       layers: [PaintLayer("Layer 1")], url: nil, clean: true, depth: depth.indexOfSelectedItem == 1 ? 16 : 8)
+    }
+
+    @objc func openDrawing() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [DrawingFiles.projectType, psdType, .svg, .image]
+        panel.message = "Open an Aanka drawing or an image."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        open(url)
+    }
+
+    private func install(_ contents: DrawingContents, url: URL? = nil, clean: Bool = false) {
+        workspace.canvas?.commitStroke()
+        guard confirmReplacement() else { return }
+        painting.reset(width: contents.width, height: contents.height, layers: contents.layers, url: url, clean: clean,
+                      depth: contents.depth, profile: contents.profile, guides: contents.guides, selectionChannels: contents.selectionChannels)
+    }
+
+    private func open(_ url: URL) {
+        do {
+            switch url.pathExtension.lowercased() {
+            case "aanka":
+                install(try DrawingFiles.load(url), url: url, clean: true)
+            case "psd":
+                do {
+                    let (drawing, warnings) = try PSDCodec.read(url)
+                    if warnings.isEmpty { install(drawing) }
+                    else { try openPSDComposite(url, details: warningText(warnings)) }
+                } catch BinaryError.unsupported(let details) {
+                    try openPSDComposite(url, details: details)
+                }
+            case "svg": try openSVG(url, intoDocument: false)
+            default:
+                let (layer, width, height, depth, profile) = try DrawingFiles.decodedImage(url)
+                install(DrawingContents(width: width, height: height, layers: [layer], depth: depth, profile: profile))
+            }
+        } catch { present(error) }
+    }
+
+    private func openPSDComposite(_ url: URL, details: String) throws {
+        guard confirm("Open a flattened PSD copy?", details: details +
+                      "\n\nAanka can open the embedded composite if this file contains one.",
+                      button: "Open Composite") else { return }
+        let (layer, width, height, depth, profile) = try DrawingFiles.decodedImage(url)
+        install(DrawingContents(width: width, height: height, layers: [layer], depth: depth, profile: profile))
+    }
+
+    @objc private func importImage() {
+        workspace.canvas?.discardTransform()
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.svg, .image]
+        panel.message = "Place the image at the top-left of the canvas."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            if url.pathExtension.lowercased() == "svg" { try openSVG(url, intoDocument: true); return }
+            let (layer, _, _) = try DrawingFiles.imageLayer(url, maxWidth: painting.width, maxHeight: painting.height,
+                                                          depth: painting.depth, colorSpace: painting.colorSpace)
+            workspace.canvas?.commitStroke()
+            painting.addLayer(layer)
+        } catch { present(error) }
+    }
+
+    private func openSVG(_ url: URL, intoDocument: Bool) throws {
+        guard rasterizer == nil else { return }
+        let source = try SVGSource(url: url)
+        let alert = NSAlert()
+        alert.messageText = "Rasterize SVG"
+        alert.informativeText = "Choose the output size in pixels. External resources are omitted."
+        alert.addButton(withTitle: "Import")
+        alert.addButton(withTitle: "Cancel")
+        let width = NSTextField(string: String(intoDocument ? painting.width : source.width))
+        let height = NSTextField(string: String(intoDocument ? painting.height : source.height))
+        let grid = NSGridView(views: [[NSTextField(labelWithString: "Width"), width],
+                                      [NSTextField(labelWithString: "Height"), height]])
+        grid.columnSpacing = 12; grid.rowSpacing = 8
+        grid.frame = CGRect(x: 0, y: 0, width: 182, height: 58)
+        alert.accessoryView = grid
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let w = width.integerValue, h = height.integerValue
+        guard (1...8192).contains(w), (1...8192).contains(h), w * h <= 16_777_216
+        else { throw DrawingFileError.tooLarge }
+        let renderer = SVGRasterizer(source: source, width: w, height: h)
+        rasterizer = renderer
+        let document = painting.revision
+        renderer.render { [weak self] result in
+            guard let self else { return }
+            self.rasterizer = nil
+            do {
+                guard !intoDocument || self.painting.revision == document else {
+                    throw BinaryError.unsupported("The drawing changed while Aanka rasterized the SVG. Import it again into the current drawing.")
+                }
+                let depth = intoDocument ? self.painting.depth : 8
+                let space = intoDocument ? self.painting.colorSpace : paintSpace
+                let raster = try DrawingFiles.rasterize(result.get(), name: url.deletingPathExtension().lastPathComponent,
+                                                       width: w, height: h, depth: depth, space: space)
+                if intoDocument { self.painting.addLayer(raster) }
+                else { self.install(DrawingContents(width: w, height: h, layers: [raster])) }
+            } catch { self.present(error) }
+        }
+    }
+
+    @objc func importBrushes() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [abrType]
+        panel.allowsMultipleSelection = true
+        panel.message = "Import Photoshop ABR brush packs into the local brush library."
+        guard panel.runModal() == .OK else { return }
+        var imported: [ImportedBrush] = []
+        var messages: [String] = []
+        for url in panel.urls {
+            guard url.pathExtension.lowercased() == "abr" else { continue }
+            do {
+                let pack = try ABRReader.load(url)
+                imported += pack.brushes
+                messages += pack.warnings.map { url.lastPathComponent + ": " + $0 }
+            } catch { messages.append(url.lastPathComponent + ": " + error.localizedDescription) }
+        }
+        do {
+            if !imported.isEmpty {
+                let new = workspace.brushes + imported
+                try BrushLibrary.save(new)
+                workspace.brushes = new
+                workspace.choose(imported[0])
+                docks.reveal(.brushes)
+            }
+            if !messages.isEmpty { report(imported.isEmpty ? "No Brushes Imported" : "Imported \(imported.count) Brushes", details: warningText(messages)) }
+        } catch { present(error) }
+    }
+
+    func editBrush(_ brush: ImportedBrush) {
+        let alert = NSAlert()
+        alert.messageText = "Brush Preset"
+        alert.informativeText = brush.name
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let size = NSTextField(string: String(format: "%.0f", brush.diameter))
+        let spacing = NSTextField(string: String(format: "%.0f", brush.spacing * 100))
+        let grid = NSGridView(views: [[NSTextField(labelWithString: "Size (px)"), size],
+                                      [NSTextField(labelWithString: "Spacing (%)"), spacing]])
+        grid.columnSpacing = 12; grid.rowSpacing = 8
+        grid.frame = CGRect(x: 0, y: 0, width: 182, height: 58)
+        alert.accessoryView = grid
+        guard alert.runModal() == .alertFirstButtonReturn,
+              let index = workspace.brushes.firstIndex(where: { $0.id == brush.id }) else { return }
+        guard (1...300).contains(size.doubleValue), (1...500).contains(spacing.doubleValue) else {
+            report("Invalid Preset Settings", details: "Enter a size from 1 to 300 pixels and spacing from 1 to 500 percent.")
+            return
+        }
+        var styles = workspace.brushes
+        styles[index].diameter = size.doubleValue
+        styles[index].spacing = spacing.doubleValue / 100
+        do {
+            try BrushLibrary.save(styles)
+            workspace.brushes = styles
+            if workspace.imported?.id == brush.id { workspace.choose(styles[index]) }
+        } catch { present(error) }
+    }
+
+    func removeBrush(_ brush: ImportedBrush) {
+        let new = workspace.brushes.filter { $0.id != brush.id }
+        do {
+            try BrushLibrary.save(new)
+            workspace.brushes = new
+            if workspace.imported?.id == brush.id { workspace.choose(.ink) }
+        } catch { present(error) }
+    }
+
+    @objc func exportPSD() {
+        workspace.canvas?.discardTransform()
+        workspace.canvas?.finishPath(closed: false)
+        workspace.canvas?.commitStroke()
+        if painting.layers.contains(where: { $0.kind == .vector && !$0.paths.isEmpty }),
+           !confirm("Rasterize vector layers for PSD?", details: "Aanka will export the paths as pixels in the PSD copy.",
+                    button: "Export PSD") { return }
+        guard let url = exportLocation(type: psdType, extension: "psd") else { return }
+        do { try PSDCodec.write(painting, to: url) }
+        catch { present(error) }
+    }
+
+    @objc func exportSVG() {
+        workspace.canvas?.discardTransform()
+        workspace.canvas?.finishPath(closed: false)
+        guard painting.layers.contains(where: { $0.kind == .vector && !$0.paths.isEmpty }) else {
+            report("No Vector Paths", details: "Create a path on a vector layer with the Pen tool before exporting SVG.")
+            return
+        }
+        var warnings: [String] = []
+        if painting.layers.contains(where: { $0.kind == .raster && !$0.tiles.isEmpty }) { warnings.append("Raster layers will be omitted.") }
+        if painting.layers.contains(where: { $0.kind != .raster && ($0.mask != nil || $0.clipped || ($0.blend != .normal && $0.blend != .pass)) }) {
+            warnings.append("Layer masks, clipping, and blend modes will be omitted.")
+        }
+        if !warnings.isEmpty && !confirm("Export vector paths only?", details: warningText(warnings), button: "Export SVG") { return }
+        guard let url = exportLocation(type: .svg, extension: "svg") else { return }
+        do { try SVGWriter.write(painting, to: url) }
+        catch { present(error) }
+    }
+
+    private func exportLocation(type: UTType, extension suffix: String) -> URL? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [type]
+        panel.nameFieldStringValue = painting.title + "." + suffix
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private func warningText(_ messages: [String]) -> String {
+        let displayed = messages.prefix(10).joined(separator: "\n")
+        return messages.count <= 10 ? displayed : displayed + "\n\(messages.count - 10) more items."
+    }
+
+    private func confirm(_ title: String, details: String, button: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = details
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func report(_ title: String, details: String) {
+        let alert = NSAlert()
+        alert.messageText = title; alert.informativeText = details
+        alert.runModal()
+    }
+
+    @objc func saveDrawing() { _ = save(chooseLocation: false) }
+    @objc private func saveAs() { _ = save(chooseLocation: true) }
+
+    private func save(chooseLocation: Bool) -> Bool {
+        workspace.canvas?.discardTransform()
+        workspace.canvas?.commitStroke()
+        var url = chooseLocation ? nil : painting.url
+        if url == nil {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [DrawingFiles.projectType]
+            panel.canCreateDirectories = true
+            panel.nameFieldStringValue = painting.title + ".aanka"
+            guard panel.runModal() == .OK else { return false }
+            url = panel.url
+        }
+        guard let url else { return false }
+        do {
+            try DrawingFiles.save(painting, to: url)
+            painting.markSaved(url)
+            return true
+        } catch {
+            present(error)
+            return false
+        }
+    }
+
+    @objc func exportPNG() {
+        workspace.canvas?.discardTransform()
+        workspace.canvas?.commitStroke()
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = painting.title + ".png"
+        let white = NSButton(checkboxWithTitle: "Include white background", target: nil, action: nil)
+        white.state = .on
+        white.frame = CGRect(x: 10, y: 0, width: 220, height: 25)
+        let footer = NSView(frame: CGRect(x: 0, y: 0, width: 240, height: 34))
+        footer.addSubview(white)
+        panel.accessoryView = footer
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try DrawingFiles.png(painting, to: url, white: white.state == .on) }
+        catch { present(error) }
+    }
+
+    private func confirmReplacement() -> Bool {
+        guard painting.modified else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Save changes to “\(painting.title)”?"
+        alert.informativeText = "Save the drawing to keep the changes you made."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Discard Changes")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return save(chooseLocation: false)
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
+    private func present(_ error: Error) { NSAlert(error: error).runModal() }
+}
+
+extension AankaDelegate: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(quickMask): menuItem.state = workspace.quickMask ? .on : .off; return true
+        case #selector(deselect), #selector(refineSelection(_:)), #selector(clearSelectedPixels): return painting.selection != nil
+        case #selector(saveSelection): return painting.selection?.isEmpty == false
+        case #selector(reselect): return painting.lastSelection != nil
+        case #selector(toggleGrid): menuItem.state = workspace.showGrid ? .on : .off; return true
+        case #selector(toggleRulers): menuItem.state = workspace.rulers ? .on : .off; return true
+        case #selector(toggleGuides): menuItem.state = workspace.showGuides ? .on : .off; return true
+        case #selector(toggleSnap): menuItem.state = workspace.snap ? .on : .off; return true
+        case #selector(undo):
+            if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.undoManager?.canUndo == true { return true }
+            return painting.canUndo
+        case #selector(redo):
+            if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.undoManager?.canRedo == true { return true }
+            return painting.canRedo
+        case #selector(deleteLayer): return painting.layers.count > 1
+        default: return true
+        }
+    }
+}

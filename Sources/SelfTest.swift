@@ -1,0 +1,608 @@
+import AppKit
+
+private struct TestFailure: Error, CustomStringConvertible {
+    let description: String
+}
+
+func runSelfTest() throws {
+    func check(_ success: @autoclosure () -> Bool, _ expectation: String) throws {
+        guard success() else { throw TestFailure(description: expectation) }
+    }
+    let ink = Pigment(0xC44A34)
+    let painting = Painting()
+    painting.reset(width: 193, height: 129, layers: [PaintLayer("Inks")], url: nil, clean: true)
+    guard let layer = painting.activeLayer else { throw TestFailure(description: "Missing active layer") }
+
+    func draw(_ settings: BrushSettings, start: CGPoint, end: CGPoint, pressure: Double = 1) {
+        let stroke = BrushStroke(painting: painting, layer: layer, settings: settings,
+                                 start: PenSample(point: start, pressure: pressure))
+        stroke.advance(to: PenSample(point: end, pressure: pressure), final: true)
+        stroke.finish()
+    }
+
+    let settings = BrushSettings(tip: .ink, pigment: ink, diameter: 8, opacity: 1, smoothing: 0.4, erasing: false)
+    draw(settings, start: CGPoint(x: 17, y: 9), end: CGPoint(x: 191, y: 9))
+    try check(layer.tiles.count == 4, "Expected continuous painting across four tiles")
+    for x in [17, 63, 64, 127, 128, 191, 192] {
+        try check(painting.sample(at: CGPoint(x: x, y: 9)) == ink, "Incorrect stroke at pixel \(x), 9")
+    }
+    try check(painting.sample(at: CGPoint(x: 17, y: 54)) == Pigment(0xFFFFFF), "Tile row orientation")
+    try check(painting.modified && painting.canUndo, "Stroke must dirty the document and register undo")
+    painting.undo()
+    try check(layer.tiles.isEmpty && !painting.modified && painting.canRedo, "Stroke undo must deallocate empty tiles")
+    painting.redo()
+    try check(painting.sample(at: CGPoint(x: 128, y: 9)) == ink, "Stroke redo")
+
+    draw(settings, start: CGPoint(x: 25, y: 80), end: CGPoint(x: 100, y: 80), pressure: 0.1)
+    try check(painting.sample(at: CGPoint(x: 52, y: 80)) != ink, "Light pressure should reduce opacity")
+    try check(painting.sample(at: CGPoint(x: 52, y: 83)) == Pigment(0xFFFFFF), "Light pressure should reduce diameter")
+    let eraser = BrushSettings(tip: .ink, pigment: ink, diameter: 20, opacity: 1, smoothing: 0, erasing: true)
+    draw(eraser, start: CGPoint(x: 36, y: 9), end: CGPoint(x: 36, y: 9))
+    try check(painting.sample(at: CGPoint(x: 36, y: 9)) == Pigment(0xFFFFFF), "Eraser should clear alpha")
+    painting.undo()
+    try check(painting.sample(at: CGPoint(x: 36, y: 9)) == ink, "Eraser undo")
+    painting.addLayer()
+    guard let top = painting.activeLayer else { throw TestFailure(description: "Missing second layer") }
+    painting.change(top, \.blend, .multiply, action: "Set Blend Mode")
+    painting.change(top, \.opacity, 0.36, action: "Set Layer Opacity")
+    painting.change(top, \.locked, true, action: "Lock layer")
+
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let url = temp.appendingPathComponent("Round Trip.aanka")
+    try DrawingFiles.save(painting, to: url)
+    painting.markSaved(url)
+    try check(!painting.modified, "Save should establish the clean revision")
+    let reopened = try DrawingFiles.load(url)
+    try check(reopened.width == 193 && reopened.height == 129, "Canvas dimensions should survive save")
+    try check(reopened.layers.count == 2 && reopened.layers[1].locked &&
+              reopened.layers[1].blend == .multiply && reopened.layers[1].opacity == 0.36, "Layer attributes should survive save")
+    try check(reopened.layers[0].tiles.mapValues(\.bytes) == layer.tiles.mapValues(\.bytes), "Saved tile content should be lossless")
+
+    let png = temp.appendingPathComponent("Round Trip.png")
+    try DrawingFiles.png(painting, to: png)
+    let (imported, width, height) = try DrawingFiles.imageLayer(png)
+    try check((width, height) == (193, 129), "Exported PNG size")
+    for point in [(17, 9), (192, 9), (19, 51), (38, 80)] {
+        let key = TileKey(x: point.0 / tileSize, y: point.1 / tileSize)
+        let offset = ((point.1 % tileSize) * tileSize + point.0 % tileSize) * 4
+        try check(imported.tiles[key]?.bytes[offset + 3] == layer.tiles[key]?.bytes[offset + 3],
+                  "PNG round trip should preserve orientation and transparency")
+    }
+    painting.change(layer, \.visible, false, action: "Hide layer")
+    try check(painting.sample(at: CGPoint(x: 17, y: 9)) == Pigment(0xFFFFFF), "Hidden layers must leave the composite")
+    painting.undo()
+    try check(!painting.modified && painting.sample(at: CGPoint(x: 17, y: 9)) == ink, "Undo back to the save point")
+}
+
+func runStudioChecks(fixtures: URL? = nil) throws {
+    func check(_ test: @autoclosure () -> Bool, _ expected: String) throws {
+        guard test() else { throw TestFailure(description: expected) }
+    }
+
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("Aanka-Checks-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let group = PaintLayer("Foreground", kind: .group)
+    let layer = PaintLayer("Precision"); layer.parent = group.id
+    let clip = PaintLayer("Glaze"); clip.parent = group.id; clip.clipped = true; clip.blend = .linearDodge
+    let vector = PaintLayer("Thread", kind: .vector)
+    let painting = Painting()
+    let profile = CGColorSpace(name: CGColorSpace.displayP3)?.copyICCData() as Data?
+    painting.reset(width: 193, height: 129, layers: [group, layer, clip, vector], url: nil, clean: true,
+                   depth: 16, profile: profile, guides: [CanvasGuide(vertical: true, position: 80)])
+    let key = TileKey(x: 0, y: 0)
+    var base = Tile(depth: 16)
+    base.put(SIMD4(10001, 22347, 41675, 65535), at: 0)
+    base.put(SIMD4(4000, 9000, 18000, 28001), at: 4)
+    var top = Tile(depth: 16)
+    top.put(SIMD4(15000, 8750, 3750, 65535), at: 0)
+    top.put(SIMD4(12345, 20000, 30000, 65535), at: 8)
+    layer.tiles[key] = base; layer.label = .blue
+    clip.tiles[key] = top
+    painting.redraw()
+    try check(painting.renderedTile(key)?.channel(0) == 25001, "Layered 16-bit blend rounds at 16 bits")
+    try check(painting.renderedTile(key)?.channel(11) == 0, "Clipped pixel extends beyond its clipping base")
+    group.offset = CGPoint(x: 9, y: 8)
+    painting.redraw()
+    let moved = tileAddress(9, 8)
+    try check(painting.renderedTile(moved.key)?.channel(moved.index) == 25001, "Moving a group moves its visible descendants")
+    painting.select(layer)
+    painting.addMask(layer)
+    try check(painting.paintingMask, "New masks should be selected as the painting target")
+    let settings = BrushSettings(tip: .ink, pigment: Pigment(0), diameter: 2, opacity: 1, smoothing: 0, erasing: false)
+    let stroke = BrushStroke(painting: painting, layer: layer, settings: settings,
+                             start: PenSample(point: CGPoint(x: 9.5, y: 8.5), pressure: 1))
+    stroke.finish()
+    try check(layer.mask?[key]?.channel(3) == 0, "A black brush paints zero coverage in a 16-bit layer mask")
+    painting.undo()
+    try check(layer.mask?.isEmpty == true, "Undo should restore the mask's sparse default")
+
+    let path = VectorPath(nodes: [VectorNode(point: CGPoint(x: 8, y: 14), outgoing: CGPoint(x: 10, y: 30)),
+                                  VectorNode(point: CGPoint(x: 48, y: 10), incoming: CGPoint(x: 42, y: 0))],
+                          stroke: 0xD6A341, width: 3)
+    painting.change(vector, \.paths, [path], action: "Add Test Path")
+    let svg = temp.appendingPathComponent("paths.svg")
+    try SVGWriter.write(painting, to: svg)
+    let text = try String(contentsOf: svg, encoding: .utf8)
+    try check(text.contains("<path") && text.contains("C 10.0000 30.0000"), "SVG export retains editable cubic geometry")
+    let svgHeader = try SVGSource(url: svg)
+    try check(svgHeader.width == 193 && svgHeader.height == 129, "SVG dimensions and view box")
+    let archive = temp.appendingPathComponent("Studio.aanka")
+    try DrawingFiles.save(painting, to: archive)
+    let reopened = try DrawingFiles.load(archive)
+    try check(reopened.depth == 16 && reopened.profile == profile && reopened.guides == painting.guides, "Native v2 color, guides, and depth")
+    try check(reopened.layers.map(\.id) == painting.layers.map(\.id) && reopened.layers[1].parent == group.id &&
+              reopened.layers[1].mask != nil && reopened.layers[2].clipped && reopened.layers[3].paths == [path],
+              "Native v2 layer hierarchy, masks, and vectors")
+
+    painting.reset(width: 65, height: 67, layers: [layer.duplicate(parent: nil, rename: false)], url: nil,
+                   clean: true, depth: 16, profile: profile)
+    let png = temp.appendingPathComponent("Precision.png")
+    try DrawingFiles.png(painting, to: png)
+    let (pixels, width, height, precision, loadedProfile) = try DrawingFiles.decodedImage(png)
+    try check((width, height, precision) == (65, 67, 16), "PNG preserves bit depth and dimensions")
+    try check(loadedProfile != nil, "PNG retained an RGB color profile")
+    try check(pixels.tiles[key]?.channel(0) == 10001 && pixels.tiles[key]?.channel(3) == 65535, "16-bit RGBA PNG preserved channel values")
+
+    let a = PaintLayer("Left"); a.tiles[key] = base; a.offset.x = 5
+    let b = PaintLayer("Key"); b.tiles[key] = base; b.offset.x = 23
+    let c = PaintLayer("Right"); c.tiles[key] = base; c.offset.x = 39
+    painting.reset(width: 100, height: 100, layers: [a,b,c], url: nil, clean: true, depth: 16)
+    painting.selected = b.id; painting.additional = [a.id, c.id]; painting.keyLayer = a.id
+    painting.align(.gapX, target: .canvas)
+    try check(a.offset.x == 0 && c.offset.x == 98 && b.offset.x == 49, "Canvas-target distribution")
+    painting.jumpHistory(to: 0)
+    try check(a.offset.x == 5 && b.offset.x == 23 && c.offset.x == 39, "History jumps atomically undo distribution")
+    painting.align(.left, target: .key)
+    try check(a.offset.x == 5 && b.offset.x == 5 && c.offset.x == 5, "Align to the designated key layer")
+    try check(!painting.canRedo, "A new history branch clears redo")
+
+    let line = PaintLayer("Diagonal")
+    painting.reset(width: 193, height: 129, layers: [line], url: nil, clean: true)
+    let start = CGPoint(x: 10.5, y: 10.5), finish = CGPoint(x: 182.5, y: 96.5)
+    let paintedLine = BrushStroke(painting: painting, layer: line,
+        settings: BrushSettings(tip: .ink, pigment: Pigment(0), diameter: 12, opacity: 1, smoothing: 0.24, erasing: false),
+        start: PenSample(point: start, pressure: 1))
+    paintedLine.advance(to: PenSample(point: finish, pressure: 1), final: true)
+    paintedLine.finish()
+    for x in 11...181 {
+        try check(painting.sample(at: CGPoint(x: Double(x) + 0.5, y: 10.5 + Double(x - 10) / 2)) == Pigment(0),
+                  "Diagonal stroke has a gap at tile pixel \(x)")
+    }
+
+    var v2 = BinaryWriter()
+    v2.u32(0); v2.u16(19); v2.unicode("Legacy Sample")
+    v2.byte(1)
+    for _ in 0..<4 { v2.u16(0) }
+    v2.u32(0); v2.u32(0); v2.u32(2); v2.u32(3); v2.u16(8); v2.byte(1)
+    v2.u16(4); v2.u16(2)
+    v2.data.append(contentsOf: [2, 0, 128, 255, 254, 64])
+    var abr = BinaryWriter()
+    abr.u16(2); abr.u16(1); abr.u16(2); abr.block(v2.data)
+    let legacy = try ABRReader.decode(abr.data, pack: "Fixture")
+    try check(legacy.brushes.first?.name == "Legacy Sample" && legacy.brushes.first?.samples ==
+              [0, 32896, 65535, 16448, 16448, 16448], "Legacy ABR names, spacing and PackBits decoding")
+
+    var legacyV1 = BinaryWriter()
+    legacyV1.u16(1); legacyV1.u16(1); legacyV1.u16(1)
+    var computed = BinaryWriter()
+    computed.u32(0); computed.u16(25); computed.u16(21); computed.u16(77)
+    computed.u16(0); computed.u16(100)
+    legacyV1.block(computed.data)
+    let computedPack = try ABRReader.decode(legacyV1.data, pack: "Legacy v1")
+    try check(computedPack.brushes.first?.diameter == 21 && computedPack.brushes.first?.samples.contains(65535) == true,
+              "Legacy v1 computed brush geometry")
+
+    if PSDCodec.installed {
+        let psd = temp.appendingPathComponent("Bands.psd")
+        group.offset = .zero
+        vector.visible = false
+        layer.mask = [key: top]
+        layer.maskEnabled = false
+        painting.reset(width: 193, height: 129, layers: [group, layer, clip], url: nil, clean: true, depth: 16, profile: profile)
+        try PSDCodec.write(painting, to: psd)
+        let (roundTrip, warnings) = try PSDCodec.read(psd)
+        try check(warnings.isEmpty, "Editable PSD round-trip reported: \(warnings)")
+        try check(roundTrip.depth == 16 && roundTrip.profile == profile && roundTrip.layers.count == 3, "PSD dimensions, layer count, and color")
+        let found = roundTrip.layers.first { $0.name == "Precision" }
+        let foundClip = roundTrip.layers.first { $0.name == "Glaze" }
+        try check(found?.kind == .raster && found?.parent == roundTrip.layers.first?.id && found?.mask != nil &&
+                  found?.maskEnabled == false && foundClip?.clipped == true && foundClip?.blend == .linearDodge,
+                  "PSD group membership and mask / clipping attributes")
+        try check(found?.tiles[key]?.channel(0) == 10001, "Untouched 16-bit PSD sample must remain exact")
+        if let fixtures {
+            let files = try FileManager.default.contentsOfDirectory(at: fixtures, includingPropertiesForKeys: nil)
+            for url in files where url.pathExtension.lowercased() == "psd" {
+                let (imported, notices) = try PSDCodec.read(url)
+                try check(imported.layers.count > 0 || !notices.isEmpty, "PSD fixture has an editable stack or preflight warnings")
+                print("\(url.lastPathComponent): \(imported.depth)-bit, \(imported.layers.count) layers; \(notices.joined(separator: "; "))")
+                if notices.isEmpty, !url.lastPathComponent.contains("Roundtrip") {
+                    let target = temp.appendingPathComponent("Retest-" + url.lastPathComponent)
+                    painting.reset(width: imported.width, height: imported.height, layers: imported.layers, url: nil,
+                                   clean: true, depth: imported.depth, profile: imported.profile)
+                    try PSDCodec.write(painting, to: target)
+                    let (actual, loss) = try PSDCodec.read(target)
+                    try check(loss.isEmpty && actual.depth == imported.depth && actual.profile == imported.profile &&
+                              actual.layers.count == imported.layers.count, "Real PSD round-trip header: \(url.lastPathComponent)")
+                    for (before, after) in zip(imported.layers, actual.layers) {
+                        try check(before.name == after.name && before.kind == after.kind &&
+                                  before.offset == after.offset && before.pixelFrame == after.pixelFrame &&
+                                  before.clipped == after.clipped && before.blend == after.blend &&
+                                  before.maskEnabled == after.maskEnabled && before.maskFrame == after.maskFrame,
+                                  "Real PSD layer attributes: \(before.name)")
+                        try check(before.tiles.mapValues(\.sourceChannels) == after.tiles.mapValues(\.sourceChannels),
+                                  "Real PSD untouched raster channel values: \(before.name)")
+                    }
+                }
+
+            }
+        }
+    }
+
+    if let fixtures {
+        for url in try FileManager.default.contentsOfDirectory(at: fixtures, includingPropertiesForKeys: nil) {
+            if url.pathExtension.lowercased() == "abr" {
+                let pack = try ABRReader.load(url)
+                try check(!pack.brushes.isEmpty, "Real ABR fixture should contain paintable brushes")
+                if let brush = pack.brushes.first {
+                    let target = PaintLayer("ABR Stamp")
+                    painting.reset(width: 64, height: 64, layers: [target], url: nil, clean: true, depth: 16)
+                    let settings = BrushSettings(tip: .ink, pigment: Pigment(0xAA4422), diameter: 36, opacity: 1,
+                                                 smoothing: 0, erasing: false, stamp: brush, profile: brush.design)
+                    let stroke = BrushStroke(painting: painting, layer: target, settings: settings,
+                                             start: PenSample(point: CGPoint(x: 32, y: 32), pressure: 1))
+                    stroke.finish()
+                    try check(target.tiles.values.contains(where: \.hasAlpha), "Imported ABR preset can paint")
+                }
+                print("\(url.lastPathComponent): \(pack.brushes.count) brushes; \(pack.brushes.first?.name ?? ""); \(pack.warnings.joined(separator: "; "))")
+            } else if url.pathExtension.lowercased() == "aanka" {
+                let old = try DrawingFiles.load(url)
+                try check(old.depth == 8 && !old.layers.isEmpty && old.layers[0].tiles.values.contains(where: \.hasAlpha),
+                          "Aanka 0.1 file migrates with original raster content")
+            }
+        }
+    }
+}
+
+func runSelectionAndTransformChecks() throws {
+    func check(_ value: @autoclosure () -> Bool, _ expectation: String) throws {
+        guard value() else { throw TestFailure(description: expectation) }
+    }
+
+    let painting = Painting()
+    let layer = PaintLayer("Selection Check")
+    painting.reset(width: 160, height: 100, layers: [layer], url: nil, clean: true, depth:16)
+    let rect = CGRect(x:52,y:20,width:18,height:20)
+    let region = SelectionMask.shape(CGPath(rect:rect,transform:nil),width:160,height:100)
+    try check(region.bounds == rect && region.coverage(52,20) == 255 && region.coverage(51,20) == 0,
+              "Marquee mask dimensions and row orientation")
+    try check(region.coverage(64,25) == 255, "A marquee crosses a tile boundary")
+    let ellipse = SelectionMask.shape(CGPath(ellipseIn: CGRect(x:61,y:20,width:25,height:25),transform:nil),width:160,height:100)
+    try check(ellipse.coverage(73,32) == 255 && ellipse.coverage(61,20) < 128, "Elliptical marquee coverage")
+    try check(region.merged(with:ellipse,mode:.add).coverage(73,32) == 255, "Add selections")
+    try check(region.merged(with:ellipse,mode:.intersect).coverage(55,27) == 0, "Intersect selections")
+    try check(region.merged(with:ellipse,mode:.subtract).coverage(67,32) == 0, "Subtract selections")
+    try check(region.inverted().coverage(0,0) == 255 && region.inverted().coverage(55,25) == 0, "Invert sparse selection")
+    try check(region.refined(.grow,radius:3).coverage(49,29) == 255, "Grow across geometry")
+    try check(region.refined(.shrink,radius:2).coverage(52,32) == 0, "Shrink an edge")
+    let feather = region.refined(.feather,radius:2)
+    try check((1...254).contains(feather.coverage(52,30)) && feather.coverage(58,30) == 255, "Feather alpha")
+
+    painting.setSelection(region, action:"Rectangular Marquee")
+    try check(!painting.modified, "Making a transient selection should not dirty document")
+    let ink = Pigment(0xA54522)
+    let stroke = BrushStroke(painting:painting,layer:layer,
+        settings:BrushSettings(tip:.ink,pigment:ink,diameter:28,opacity:1,smoothing:0,erasing:false),
+        start:PenSample(point:CGPoint(x:55.5,y:28.5),pressure:1))
+    stroke.advance(to:PenSample(point:CGPoint(x:69.5,y:28.5),pressure:1),final:true)
+    stroke.finish()
+    try check(painting.sample(at:CGPoint(x:51,y:28)) == Pigment(0xFFFFFF), "Paint honors a selected boundary")
+    try check(painting.sample(at:CGPoint(x:64,y:28)) == ink, "Paint is applied inside the selected area")
+    try check(painting.sample(at:CGPoint(x:71,y:27)) == Pigment(0xFFFFFF), "Brush respects next-tile selection edge")
+
+    let marqueeBefore = painting.selection
+    guard let transform = RasterTransform(painting:painting,mode:.free) else { throw TestFailure(description:"Free transform starts") }
+    let shifted = transform.original.controls.map { CGPoint(x:$0.x+24,y:$0.y+8) }
+    transform.current = TransformMapping(source: transform.original.source, controls:shifted, mode:.free)
+    try check(transform.preview(), "Free transform preview")
+    try check(painting.sample(at:CGPoint(x:88,y:36)) == ink && painting.sample(at:CGPoint(x:64,y:28)) == Pigment(0xFFFFFF),
+              "Free transform translates selected paint")
+    transform.cancel()
+    try check(painting.selection == marqueeBefore && painting.sample(at:CGPoint(x:64,y:28)) == ink,
+              "Cancelling transform restores paint and selection")
+    try check(transform.commit(), "Apply transforms in one command")
+    try check(painting.selection?.coverage(88,36) == 255, "Transform moves selection outline with pixels")
+    painting.undo()
+    try check(painting.sample(at:CGPoint(x:64,y:28)) == ink && painting.selection == marqueeBefore, "Transform undo is atomic")
+    painting.redo()
+    try check(painting.sample(at:CGPoint(x:88,y:36)) == ink, "Transform redo restores movement")
+
+    painting.setSelection(nil,action:"Deselect")
+    let perspective = TransformMapping(source:rect,controls:[
+        CGPoint(x:52,y:20),CGPoint(x:76,y:17),CGPoint(x:57,y:42),CGPoint(x:68,y:42)],mode:.perspective)
+    try check(perspective.inverse()?(CGPoint(x:62,y:30)) != nil, "Projective mapping covers a deformed quad")
+    let warpBase = TransformMapping.start(rect,mode:.warp)
+    var nodes = warpBase.controls
+    nodes[4].x += 2
+    let warp = TransformMapping(source:rect,controls:nodes,mode:.warp)
+    let mapped = warp.inverse()?(CGPoint(x:63,y:30))
+    try check(mapped != nil && abs((mapped?.x ?? 0)-61) < 0.1, "Warp inverse reaches the moved central lattice node")
+
+    let blue = Pigment(0x3066AC)
+    for x in [12.5,134.5] {
+        let dot = BrushStroke(painting:painting,layer:layer,
+            settings:BrushSettings(tip:.ink,pigment:blue,diameter:8,opacity:1,smoothing:0,erasing:false),
+            start:PenSample(point:CGPoint(x:x,y:74.5),pressure:1))
+        dot.finish()
+    }
+    let start = CGPoint(x:12,y:74)
+    let contiguous = painting.selectionFromColor(at:start,tolerance:0.02,contiguous:true,merged:false)
+    let global = painting.selectionFromColor(at:start,tolerance:0.02,contiguous:false,merged:true)
+    try check(contiguous?.coverage(12,74) == 255 && contiguous?.coverage(134,74) == 0, "Wand selects connected color only")
+    try check(global?.coverage(12,74) == 255 && global?.coverage(134,74) == 255, "Color range spans disconnected islands")
+    var quick = QuickSelectionStroke(mask:SelectionMask(width:160,height:100,defaultCoverage:255),radius:6,opacity:1,target:0)
+    quick.move(to:CGPoint(x:8.5,y:8.5))
+    try check(quick.mask.coverage(8,8) == 0 && quick.mask.coverage(40,9) == 255, "Quick Mask locally edits sparse coverage")
+    painting.setSelection(global,action:"Color Range")
+    painting.saveSelectionChannel("Blues")
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("Selection-" + UUID().uuidString + ".aanka")
+    defer { try? FileManager.default.removeItem(at:scratch) }
+    try DrawingFiles.save(painting,to:scratch)
+    let reopened = try DrawingFiles.load(scratch)
+    try check(reopened.selectionChannels.first?.name == "Blues" && reopened.selectionChannels.first?.mask == global,
+              "Named selection channels survive saving and reopening")
+    painting.deleteSelectedPixels()
+    try check(painting.sample(at:CGPoint(x:12,y:74)) == Pigment(0xFFFFFF), "Clear removes only selected pixels")
+    painting.undo()
+    try check(painting.sample(at:CGPoint(x:12,y:74)) == blue, "Clear selected pixels is undoable")
+}
+
+func runBrushEngineChecks() throws {
+    func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
+        guard value() else { throw TestFailure(description: message) }
+    }
+
+    let curve = TransferCurve(values:[0,0.12,0.44,0.75,1])
+    try check(curve.value(0)==0 && curve.value(1)==1 && abs(curve.value(0.5)-0.44)<0.00001,
+              "Editable curve matches the knots")
+    try check((0...40).allSatisfy { (0...1).contains(curve.value(Double($0)/40)) }, "Curves remain bounded")
+
+    let start = PenSample(point:.zero,pressure:0.25,time:1)
+    let target = PenSample(point:CGPoint(x:80,y:24),pressure:0.75,tilt:CGVector(dx:0.3,dy:0.4),time:1.016)
+    var results = Set<Double>()
+    for kind in StabilizerKind.allCases where kind != .none {
+        var filter = StrokeFilter(start:start)
+        let smoothed = filter.update(target,final:false,kind:kind,strength:0.7,pressureStrength:0.55,diameter:25)
+        try check(smoothed.point.x > 0 && smoothed.point.x < 80 && smoothed.pressure > 0.25 && smoothed.pressure < 0.75,
+                  "\(kind.rawValue) filters position and pressure")
+        results.insert(smoothed.point.x)
+        try check(filter.speed>0, "Input timestamps provide a velocity signal")
+        let end = filter.update(target,final:true,kind:kind,strength:0.7,pressureStrength:0.55,diameter:25)
+        try check(end.point==target.point && end.pressure==target.pressure, "Release settles at the final point")
+    }
+    try check(results.count==4, "Four position filters produce distinct responses")
+    var noFilter = StrokeFilter(start:start)
+    let pressureOnly = noFilter.update(target,final:false,kind:.none,strength:0.99,pressureStrength:0.6,diameter:30)
+    try check(pressureOnly.point==target.point && pressureOnly.pressure<target.pressure, "Pressure filtering runs independently")
+
+    let input = DabDynamics(sequence:16,pressure:0.6,tilt:CGVector(dx:0,dy:0.5),velocity:1200,direction:CGVector(dx:1,dy:0))
+    var authored = BrushProfile()
+    authored.setControl(.roundness,DynamicControl(input:.tilt,minimum:0.2,maximum:0.8))
+    authored.setControl(.flow,DynamicControl(input:.velocity,minimum:0.4,maximum:1))
+    authored.setControl(.opacity,DynamicControl(input:.pressure,minimum:0.2,maximum:1))
+    try check(abs(input.response(.roundness,authored)-0.5)<0.0001 &&
+              abs(input.response(.flow,authored)-0.7)<0.0001 &&
+              abs(input.response(.opacity,authored)-0.68)<0.0001,"Tilt, velocity and pressure drive independent parameters")
+
+    let red = Pigment(0xEE2222), blue = Pigment(0x1450E7)
+    let position = CGPoint(x:34.5,y:45.5), end = CGPoint(x:115.5,y:61.5)
+    func rgba(_ layer: PaintLayer,_ point: CGPoint) -> SIMD4<UInt16> {
+        let a = tileAddress(Int(point.x),Int(point.y))
+        let tile = layer.tiles[a.key]
+        return SIMD4(tile?.channel(a.index) ?? 0,tile?.channel(a.index+1) ?? 0,
+                     tile?.channel(a.index+2) ?? 0,tile?.channel(a.index+3) ?? 0)
+    }
+    func fingerprint(_ layer: PaintLayer) -> UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for key in layer.tiles.keys.sorted(by: { ($0.y,$0.x)<($1.y,$1.x) }) {
+            let tile = layer.tiles[key]!
+            for index in 0..<tileByteCount {
+                hash = (hash ^ UInt64(tile.channel(index))) &* 0x100000001b3
+            }
+        }
+        return hash
+    }
+
+    func paint(_ painting: Painting,_ layer: PaintLayer,_ profile: BrushProfile, from: CGPoint = position,
+               to: CGPoint = end, color: Pigment = red, size: Double = 25) {
+        let setting = BrushSettings(tip:.ink,pigment:color,diameter:size,opacity:1,smoothing:0,erasing:false,profile:profile)
+        let stroke = BrushStroke(painting:painting,layer:layer,settings:setting,
+                                 start:PenSample(point:from,pressure:1,time:1))
+        if stroke.isAirbrush {
+            for i in 1...12 { stroke.tickAirbrush(at:1+Double(i)/30) }
+        } else {
+            for i in 1...8 {
+                let t = Double(i)/8
+                stroke.advance(to:PenSample(point:CGPoint(x:from.x+(to.x-from.x)*t,y:from.y+(to.y-from.y)*t),
+                                            pressure:1,time:1+t/2),final:i==8)
+            }
+        }
+        stroke.finish()
+    }
+
+    var fingerprints = Set<UInt64>()
+    let studio = Painting()
+    for engine in StrokeEngine.allCases where ![.smudge,.eraser].contains(engine) {
+        let layer = PaintLayer(engine.rawValue)
+        studio.reset(width:160,height:105,layers:[layer],url:nil,clean:true,depth:16)
+        paint(studio,layer,BrushProfile.standard(engine))
+        try check(layer.tiles.values.contains(where:\.hasAlpha), "\(engine.rawValue) produces pixels")
+        fingerprints.insert(fingerprint(layer))
+        studio.undo()
+        try check(layer.tiles.isEmpty, "\(engine.rawValue) undo clears the complete stroke")
+    }
+    try check(fingerprints.count==8, "Each non-smudge paint engine leaves a distinct footprint")
+
+    let air = PaintLayer("Timed Airbrush")
+    studio.reset(width:160,height:105,layers:[air],url:nil,clean:true,depth:16)
+    let timed = BrushStroke(painting:studio,layer:air,
+        settings:BrushSettings(tip:.ink,pigment:red,diameter:34,opacity:1,smoothing:0,erasing:false,
+                               profile:BrushProfile.standard(.airbrush)),start:PenSample(point:position,pressure:1,time:1))
+    let initial = rgba(air,position).w
+    timed.tickAirbrush(at:1.09); timed.tickAirbrush(at:1.18); timed.finish()
+    try check(rgba(air,position).w > initial,"Stationary airbrush deposits timed dabs")
+    let eraser = BrushProfile.standard(.eraser)
+    let beforeErase = rgba(air,position).w
+    paint(studio,air,eraser,from:position,to:position,size:32)
+    try check(rgba(air,position).w < beforeErase,"Eraser engine removes coverage")
+
+    let experimental = PaintLayer("Paint Dynamics")
+    studio.reset(width:160,height:105,layers:[experimental],url:nil,clean:true,depth:16)
+    var profile = BrushProfile()
+    profile.density = 0
+    paint(studio,experimental,profile)
+    try check(experimental.tiles.isEmpty,"Zero density leaves transparent pixels unchanged")
+    profile.density = 1
+    profile.dabCap = 0.22
+    paint(studio,experimental,profile,from:position,to:position)
+    try check(abs(Int(rgba(experimental,position).w)-14418)<=1,"Brush density sets a maximum dab opacity")
+    profile.dabCap = 1
+    profile.amount = 0
+    let existing = rgba(experimental,position)
+    // Amount shares the existing alpha as its weight, so use an opaque version for the assertion.
+    let a = tileAddress(Int(position.x),Int(position.y))
+    var opaque = experimental.tiles[a.key]!
+    opaque.put(SIMD4(65535,0,0,65535),at:a.index)
+    experimental.tiles[a.key] = opaque
+    studio.redraw()
+    paint(studio,experimental,profile,from:position,to:position,color:blue)
+    try check(rgba(experimental,position)==SIMD4(65535,0,0,65535) && existing.w>0,
+              "Zero paint amount preserves opaque color")
+
+    let grain = PaintLayer("Canvas Grain"), solid = PaintLayer("Solid")
+    studio.reset(width:160,height:105,layers:[grain],url:nil,clean:true)
+    var textured = BrushProfile()
+    textured.grain = .canvas; textured.grainStrength = 1
+    textured.dual = .square; textured.dualSize = 0.38
+    paint(studio,grain,textured)
+    studio.reset(width:160,height:105,layers:[solid],url:nil,clean:true)
+    paint(studio,solid,BrushProfile())
+    try check(fingerprint(grain) != fingerprint(solid),"Texture and secondary tips modulate coverage")
+
+    let palette = PaintLayer("Smudge Swatch")
+    studio.reset(width:160,height:105,layers:[palette],url:nil,clean:true,depth:16)
+    paint(studio,palette,BrushProfile(),from:CGPoint(x:32,y:52),to:CGPoint(x:72,y:52),size:34)
+    paint(studio,palette,BrushProfile(),from:CGPoint(x:89,y:52),to:CGPoint(x:130,y:52),color:blue,size:34)
+    let snapshot = palette.tiles
+    let baseline = fingerprint(palette)
+    var smudge = BrushProfile.standard(.smudge)
+    smudge.colorRate = 0
+    paint(studio,palette,smudge,from:CGPoint(x:62,y:52),to:CGPoint(x:106,y:52),size:35)
+    let smeared = fingerprint(palette)
+    try check(smeared != baseline && rgba(palette,CGPoint(x:87,y:52)).x > 4000,"Smearing carries existing red into the neighboring swatch")
+    studio.undo()
+    try check(fingerprint(palette)==baseline,"Smudge undo restores 16-bit samples exactly")
+    palette.tiles = snapshot
+    studio.redraw()
+    smudge.smudgeMode = .dull
+    smudge.colorRate = 0.24
+    paint(studio,palette,smudge,from:CGPoint(x:62,y:52),to:CGPoint(x:106,y:52),color:blue,size:35)
+    try check(fingerprint(palette) != baseline && fingerprint(palette) != smeared,"Dulling and foreground mixing differ from smearing")
+
+    let taperLayer = PaintLayer("Taper")
+    studio.reset(width:160,height:105,layers:[taperLayer],url:nil,clean:true,depth:16)
+    var tapered = BrushProfile()
+    tapered.startTaper = 0.35; tapered.endTaper = 0.35
+    let horizontalStart = CGPoint(x:20.5,y:50.5), horizontalEnd = CGPoint(x:139.5,y:50.5)
+    paint(studio,taperLayer,tapered,from:horizontalStart,to:horizontalEnd,size:24)
+    try check(rgba(taperLayer,CGPoint(x:80.5,y:57.5)).w>0 &&
+              rgba(taperLayer,CGPoint(x:139.5,y:57.5)).w==0,
+              "End taper replays the stroke with a narrower last segment")
+    studio.undo()
+    try check(taperLayer.tiles.isEmpty,"Taper replay remains a single undo step")
+
+    let small = BrushSampleRequest(id:"check",tip:.ink,design:BrushProfile(),stamp:nil,size:14,
+        opacity:1,smoothing:0.18,pigment:Pigment(0xFFFFFF),detailed:false)
+    let large = BrushSampleRequest(id:"check",tip:.ink,design:tapered,stamp:nil,size:48,
+        opacity:1,smoothing:0.18,pigment:Pigment(0xFFFFFF),detailed:false)
+    let smallPixels = BrushSampleRenderer.render(small)?.dataProvider?.data as Data?
+    let largePixels = BrushSampleRenderer.render(large)?.dataProvider?.data as Data?
+    try check(smallPixels != nil && largePixels != nil && smallPixels != largePixels,
+              "Preset stroke samples render the current size and taper, with independent cache entries")
+
+    let encoded = try JSONEncoder().encode(authored)
+    let restored = try JSONDecoder().decode(BrushProfile.self,from:encoded)
+    try check(authored == restored,"Dynamics and curve settings serialize losslessly")
+}
+
+func runTabletInputChecks() throws {
+    func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
+        guard value() else { throw TestFailure(description: message) }
+    }
+
+    func point(_ x: Double, _ pressure: Double, _ time: Double, device: Int = 7,
+               tilt: CGVector = .zero) -> TabletPoint {
+        TabletPoint(device:device, point:CGPoint(x:x,y:24.5), pressure:pressure, tilt:tilt, time:time)
+    }
+
+    var tablet = TabletInput()
+    tablet.proximity(device:7, enters:true, tool:.pen)
+    tablet.proximity(device:8, enters:true, tool:.eraser)
+    let hover = point(10.5,0,1)
+    tablet.observe(hover)
+    try check(tablet.associatedPoint(at:hover.sample.point,time:1,tolerance:2) == nil,
+              "Hover does not attach pen pressure to a mouse click")
+    let light = point(10.5,0.12,1.1)
+    tablet.observe(light)
+    try check(tablet.associatedPoint(at:light.sample.point,time:1.104,tolerance:2) == light &&
+              tablet.associatedPoint(at:CGPoint(x:20,y:24.5),time:1.104,tolerance:2) == nil &&
+              tablet.associatedPoint(at:light.sample.point,time:1.12,tolerance:2) == nil,
+              "Companion mouse clicks correlate with a fresh pen point at the same location")
+    try check(!tablet.begin(light) && tablet.sampleCount == 1, "Pen contact begins with light pressure")
+    try check(tablet.advance(point(10.5,0.12,1.101)) == nil &&
+              tablet.advance(point(20.5,1,1.11,device:8)) == nil &&
+              tablet.advance(point(20.5,1,1.09)) == nil, "Duplicate, foreign and stale points are ignored")
+
+    let painting = Painting()
+    let layer = PaintLayer("Tablet Test")
+    painting.reset(width:128,height:64,layers:[layer],url:nil,clean:true)
+    let ink = Pigment(0x332211)
+    var profile = BrushProfile()
+    profile.setControl(.size, DynamicControl(input:.pressure, minimum:0.15, maximum:1))
+    profile.pressureSmoothing = 0
+    let settings = BrushSettings(tip:.ink,pigment:ink,diameter:24,opacity:1,smoothing:0,
+                                 erasing:false,profile:profile)
+    let stroke = BrushStroke(painting:painting, layer:layer, settings:settings, start:light.sample)
+    for next in [point(39.5,0.12,1.13), point(68.5,0.90,1.18,tilt:CGVector(dx:0.6,dy:0.3)),
+                 point(100.5,0.90,1.23)] {
+        if let sample = tablet.advance(next) { stroke.advance(to:sample) }
+    }
+    try check(tablet.advance(point(123.5,0,1.24)) == nil && tablet.lastContact?.point.x == 100.5,
+              "Pen lift keeps the last contact position")
+    if let last = tablet.lastContact { stroke.advance(to:last, final:true) }
+    stroke.finish()
+    try check(painting.sample(at:CGPoint(x:24.5,y:30.5)) == Pigment(0xFFFFFF) &&
+              painting.sample(at:CGPoint(x:85.5,y:30.5)) != Pigment(0xFFFFFF) &&
+              painting.sample(at:CGPoint(x:122.5,y:24.5)) == Pigment(0xFFFFFF),
+              "Physical input route drives the engine's pressure width and stops before hover")
+    try check(tablet.sampleCount == 4 && tablet.low == 0.12 && tablet.high == 0.90 &&
+              tablet.tiltPeak > 0.6, "Monitor reports accepted contact samples, pressure range and tilt")
+    painting.undo()
+    try check(layer.tiles.isEmpty, "A tablet gesture is one undoable stroke")
+    tablet.end()
+    try check(tablet.begin(point(40.5,0.5,2,device:8)), "Eraser proximity chooses the physical eraser")
+    tablet.proximity(device:8, enters:false, tool:.eraser)
+    tablet.end()
+    try check(tablet.advance(point(49.5,0.5,2.1,device:8)) == nil, "Contact ends when the eraser leaves range")
+    tablet.resetReadings()
+    let invalid = point(36.5,.nan,3,tilt:CGVector(dx:2,dy:-2))
+    try check(invalid.sample.pressure == 0 && invalid.sample.tilt == CGVector(dx:1,dy:-1) &&
+              tablet.sampleCount == 0, "Tablet readings can reset and invalid channels are sanitized")
+
+    let tap = BrushStroke(painting:painting, layer:layer, settings:settings, start:invalid.sample)
+    tap.advance(to:invalid.sample, final:true)
+    tap.finish()
+    try check(layer.tiles.isEmpty, "Zero-pressure input never lays down paint")
+}
