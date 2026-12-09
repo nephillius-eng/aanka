@@ -393,7 +393,8 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         workspace.canvas?.commitStroke()
         guard confirmReplacement() else { return }
         painting.reset(width: contents.width, height: contents.height, layers: contents.layers, url: url, clean: clean,
-                      depth: contents.depth, profile: contents.profile, guides: contents.guides, selectionChannels: contents.selectionChannels)
+                      depth: contents.depth, profile: contents.profile, guides: contents.guides, selectionChannels: contents.selectionChannels,
+                      perspective: contents.perspective)
     }
 
     private func open(_ url: URL) {

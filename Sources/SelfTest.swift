@@ -606,3 +606,63 @@ func runTabletInputChecks() throws {
     tap.finish()
     try check(layer.tiles.isEmpty, "Zero-pressure input never lays down paint")
 }
+
+func runPerspectiveChecks() throws {
+    func check(_ value: @autoclosure () -> Bool, _ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    let origin = CGPoint(x:15.5,y:15.5)
+    let ruler = PerspectiveRuler(points:[CGPoint(x:115.5,y:115.5)])
+    try check(ruler.valid && ruler.families == [.vanishing(0),.horizontal,.vertical],
+              "One-point perspective includes two parallel directions")
+    try check(PerspectiveRuler.centered(count:2,width:200,height:200).families == [.vanishing(0),.vanishing(1),.vertical] &&
+              PerspectiveRuler.centered(count:3,width:200,height:200).families == [.vanishing(0),.vanishing(1),.vanishing(2)],
+              "Two- and three-point rulers expose their available axes")
+    var snap = PerspectiveStroke(ruler:ruler,origin:origin,threshold:5,strength:1)
+    let early = PenSample(point:CGPoint(x:17.5,y:16.5),pressure:0.4,time:1.02)
+    try check(snap.project(early,final:false).point == origin && snap.family == nil,
+              "Small contact motion does not choose an axis")
+    let raw = PenSample(point:CGPoint(x:55.5,y:45.5),pressure:0.72,tilt:CGVector(dx:0.5,dy:0.14),time:1.2)
+    let projected = snap.project(raw,final:false)
+    try check(snap.family == .vanishing(0) && abs(projected.point.x-50.5)<0.001 &&
+              abs(projected.point.y-50.5)<0.001 && projected.pressure == raw.pressure &&
+              projected.tilt == raw.tilt && projected.time == raw.time, "Snap changes position alone")
+    let last = snap.project(PenSample(point:CGPoint(x:97.5,y:62.5),pressure:1,time:1.3),final:true)
+    try check(abs(last.point.x-last.point.y)<0.001 && snap.family == .vanishing(0),
+              "A gesture keeps its direction when it crosses to another ruler family")
+    var partial = PerspectiveStroke(ruler:ruler,origin:origin,threshold:5,strength:0.5)
+    let blended = partial.project(raw,final:true)
+    try check(abs(blended.point.x-53)<0.001 && abs(blended.point.y-48)<0.001,
+              "Partial strength blends the raw and projected positions")
+    var vertical = PerspectiveStroke(ruler:ruler,origin:origin,threshold:5,strength:1)
+    let upward = vertical.project(PenSample(point:CGPoint(x:17.5,y:2.5),pressure:1),final:true)
+    try check(upward.point.x == origin.x && vertical.family == .vertical, "Parallel axes work in both directions")
+    var coincident = PerspectiveStroke(ruler:ruler,origin:ruler.points[0],threshold:5,strength:1)
+    let fromPoint = coincident.project(PenSample(point:CGPoint(x:125.5,y:115.5),pressure:1),final:true)
+    try check(fromPoint.point.x == 125.5 && coincident.family == .horizontal,
+              "A stroke starting on a vanishing point can choose another axis")
+
+    let painting = Painting()
+    let layer = PaintLayer("Perspective Check")
+    painting.reset(width:128,height:128,layers:[layer],url:nil,clean:true)
+    painting.setPerspective(ruler,action:"Set Perspective Ruler")
+    painting.undo()
+    try check(painting.perspective == nil && !painting.modified, "Undo restores the prior ruler and revision")
+    painting.redo()
+    try check(painting.perspective == ruler, "Redo restores the perspective ruler")
+    let start = PenSample(point:origin,pressure:1,time:1)
+    let ink = Pigment(0x204060)
+    let stroke = BrushStroke(painting:painting,layer:layer,
+        settings:BrushSettings(tip:.ink,pigment:ink,diameter:5,opacity:1,smoothing:0,erasing:false),start:start)
+    stroke.advance(to:projected)
+    stroke.advance(to:last,final:true)
+    stroke.finish()
+    try check(painting.sample(at:CGPoint(x:65.5,y:65.5)) != Pigment(0xFFFFFF) &&
+              painting.sample(at:CGPoint(x:65.5,y:58.5)) == Pigment(0xFFFFFF),
+              "Projected samples are used by real raster painting")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".aanka")
+    defer { try? FileManager.default.removeItem(at:url) }
+    try DrawingFiles.save(painting,to:url)
+    let reopened = try DrawingFiles.load(url)
+    try check(reopened.perspective == ruler, "Editable perspective points survive native save and reopen")
+}

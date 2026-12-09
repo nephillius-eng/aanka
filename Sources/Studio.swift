@@ -154,6 +154,9 @@ struct Studio: View {
                     ForEach(StabilizerKind.allCases) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().fixedSize().help("Position stabilization")
                 icon("slider.horizontal.3", "Brush Settings") { docks.reveal(.brushSettings) }
+                if painting.perspective != nil {
+                    Toggle("Snap to Assistants", isOn:$workspace.snapAssistants).toggleStyle(.checkbox).fixedSize()
+                }
                 if workspace.quickMask {
                     Button("Exit Quick Mask") { workspace.canvas?.toggleQuickMask() }
                 } else if painting.paintingMask { Text("Layer Mask").foregroundStyle(accent) }
@@ -174,6 +177,10 @@ struct Studio: View {
                 Button("Close Path") { workspace.canvas?.finishPath(closed: true) }
             }
             Spacer(minLength: 0)
+            if workspace.editPerspective && workspace.showAssistants && painting.perspective != nil {
+                Button("Done Editing Ruler") { workspace.editPerspective = false }.fixedSize()
+            }
+            perspectiveMenu
             Menu {
                 Toggle("Rulers", isOn: $workspace.rulers)
                 Toggle("Guides", isOn: $workspace.showGuides)
@@ -199,6 +206,33 @@ struct Studio: View {
             .onChange(of: workspace.showGrid) { _ in workspace.canvas?.needsDisplay = true }
             .onChange(of: workspace.gridSpacing) { _ in workspace.canvas?.needsDisplay = true }
             .onChange(of: workspace.gridSubdivisions) { _ in workspace.canvas?.needsDisplay = true }
+    }
+
+    private var perspectiveMenu: some View {
+        Menu {
+            ForEach(1...3, id:\.self) { count in
+                Button("\(count)-Point Perspective") { workspace.canvas?.setPerspectiveCount(count) }
+            }
+            if painting.perspective != nil {
+                Divider()
+                Toggle("Show Perspective Ruler", isOn:$workspace.showAssistants)
+                Toggle("Edit Vanishing Points", isOn:$workspace.editPerspective)
+                Toggle("Snap to Assistants", isOn:$workspace.snapAssistants)
+                Menu("Snap Strength") {
+                    ForEach([0,25,50,75,100], id:\.self) { percent in
+                        Button("\(percent)%") { workspace.perspectiveStrength = Double(percent) / 100 }
+                    }
+                }
+                Button("Remove Perspective Ruler") { workspace.canvas?.setPerspectiveCount(0) }
+            }
+        } label: { Image(systemName:"perspective") }
+            .menuStyle(.borderlessButton).fixedSize()
+            .accessibilityLabel("Perspective Ruler").help("Perspective Ruler")
+            .onChange(of:workspace.showAssistants) { _ in workspace.canvas?.needsDisplay = true }
+            .onChange(of:workspace.editPerspective) { enabled in
+                if enabled { workspace.showAssistants = true }
+                workspace.canvas?.needsDisplay = true
+            }
     }
 
     private var selectionOptions: some View {

@@ -283,6 +283,7 @@ final class Painting: ObservableObject {
     @Published var selectionChannels: [SelectionChannel] = []
     var selectionDidChange: (() -> Void)?
     @Published var guides: [CanvasGuide] = []
+    @Published var perspective: PerspectiveRuler?
     @Published private(set) var contentVersion = 0
     private(set) var depth = 8
     private(set) var profile: Data?
@@ -310,7 +311,7 @@ final class Painting: ObservableObject {
 
     func reset(width: Int, height: Int, layers: [PaintLayer], url: URL?, clean: Bool,
                depth: Int = 8, profile: Data? = nil, guides: [CanvasGuide] = [],
-               selectionChannels: [SelectionChannel] = []) {
+               selectionChannels: [SelectionChannel] = [], perspective: PerspectiveRuler? = nil) {
         self.width = width
         self.height = height
         self.layers = layers
@@ -319,6 +320,7 @@ final class Painting: ObservableObject {
         self.profile = profile
         self.colorSpace = profile.flatMap { CGColorSpace(iccData: $0 as CFData) } ?? paintSpace
         self.guides = guides
+        self.perspective = perspective
         self.selectionChannels = selectionChannels
         self.selection = nil
         self.lastSelection = nil
@@ -389,6 +391,8 @@ final class Painting: ObservableObject {
         while historyPosition > index { undo() }
         while historyPosition < index { redo() }
     }
+
+    func redrawOverlay() { invalidate?(nil) }
 
     func redraw(_ keys: Set<TileKey>? = nil) {
         if let keys {

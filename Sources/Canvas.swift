@@ -39,6 +39,10 @@ final class Workspace: ObservableObject {
     @Published var snapGuides = true
     @Published var snapGrid = false
     @Published var snapArtwork = true
+    @Published var snapAssistants = true
+    @Published var perspectiveStrength = 1.0
+    @Published var showAssistants = true
+    @Published var editPerspective = false
     @Published var gridSpacing = 64.0
     @Published var gridSubdivisions = 4
     @Published var visibleArea = CGRect.zero
@@ -190,6 +194,8 @@ final class DrawingView: NSView {
     private var cursorPoint: CGPoint?
     private var cursorArea: NSTrackingArea?
     private var sampling = false
+    private var perspectiveStroke: PerspectiveStroke?
+    private var perspectiveDrag: (index:Int, ruler:PerspectiveRuler)?
     private var guideDrag: CanvasGuide?
     private var guideOriginal: [CanvasGuide]?
     private var moving: [(PaintLayer, CGPoint)] = []
@@ -223,6 +229,8 @@ final class DrawingView: NSView {
         painting.invalidate = { [weak self] keys in self?.invalidate(keys) }
         painting.resetView = { [weak self] in
             self?.discardTransform(restore: false)
+            self?.perspectiveDrag = nil
+            self?.workspace.editPerspective = false
             self?.workspace.quickMask = false
             self?.fit()
         }
@@ -437,6 +445,7 @@ final class DrawingView: NSView {
                 drawLine(vertical: guideDrag.vertical, position: guideDrag.position, context: context, color: .systemCyan, page: page)
             }
         }
+        if workspace.showAssistants { drawPerspective(in:context) }
         if let smartX { drawLine(vertical: true, position: smartX, context: context, color: .magenta, page: page) }
         if let smartY { drawLine(vertical: false, position: smartY, context: context, color: .magenta, page: page) }
         if workspace.tool == .pen || workspace.tool == .nodes { drawVectorTool(in: context) }
@@ -626,7 +635,7 @@ final class DrawingView: NSView {
         tabletInput.observe(point)
         guard point.device == tabletInput.contactDevice else { return }
         if point.sample.pressure == 0, tabletInput.lastContact != nil { commitStroke() }
-        else if let sample = tabletInput.advance(point) { stroke?.advance(to:sample) }
+        else if let sample = tabletInput.advance(point) { advanceStroke(sample) }
     }
 
     private func tabletPoint(_ event: NSEvent, at point: CGPoint) -> TabletPoint {
@@ -644,6 +653,11 @@ final class DrawingView: NSView {
         let point = location(event)
         moveCursor(to: point)
         if space || workspace.tool == .hand { beginPan(point); return }
+        if workspace.editPerspective && workspace.showAssistants && painting.perspective != nil,
+           !workspace.rulers || (point.x >= rulerWidth && point.y >= rulerWidth) {
+            beginPerspectiveEdit(at:point)
+            return
+        }
         if beginGuide(at: point) { return }
         if workspace.tool == .transform { beginTransformGesture(at: point, event: event); return }
         if workspace.tool == .select { beginSelection(at: point, event: event); return }
@@ -671,6 +685,10 @@ final class DrawingView: NSView {
             stamp:physicalEraser ? nil : workspace.imported,
             profile:physicalEraser ? .standard(.eraser) : workspace.brushProfile)
         let first = contact?.sample ?? mouseSample(event, at:point)
+        if workspace.snapAssistants, workspace.perspectiveStrength > 0, let ruler = painting.perspective {
+            perspectiveStroke = PerspectiveStroke(ruler:ruler, origin:first.point, threshold:5 / zoom,
+                                                  strength:workspace.perspectiveStrength)
+        }
         stroke = BrushStroke(painting:painting, layer:layer, settings:settings, start:first)
         if stroke?.isAirbrush == true {
             airbrushTimer?.invalidate()
@@ -687,6 +705,7 @@ final class DrawingView: NSView {
         moveCursor(to: point)
         if dragging { dragPan(point); return }
         if sampling { pick(point); return }
+        if perspectiveDrag != nil { movePerspectivePoint(to:point); return }
         if guideDrag != nil { updateGuide(at: point); return }
         if transformGesture != nil { updateTransform(at: point, modifiers: event.modifierFlags); return }
         if !selectPoints.isEmpty && workspace.tool == .select { updateSelection(at: point); return }
@@ -694,15 +713,22 @@ final class DrawingView: NSView {
         if !moving.isEmpty { updateMove(at: point, snap: !event.modifierFlags.contains(.control)); return }
         if editingNode != nil { updateNode(at: point); return }
         if workspace.tool == .pen, !penNodes.isEmpty { updatePenHandle(at: point); return }
-        guard let stroke else { return }
+        guard stroke != nil else { return }
         if event.subtype == .tabletPoint {
             handleTabletPoint(tabletPoint(event, at:point))
         } else if tabletInput.contactDevice == nil {
-            stroke.advance(to:mouseSample(event, at:point))
+            advanceStroke(mouseSample(event, at:point))
         }
     }
 
     override func mouseUp(with event: NSEvent) {
+        if perspectiveDrag != nil {
+            movePerspectivePoint(to:location(event))
+            if let edited = perspectiveDrag?.ruler { painting.setPerspective(edited, action:"Move Vanishing Point") }
+            perspectiveDrag = nil
+            needsDisplay = true
+            return
+        }
         if guideDrag != nil { endGuide(at: location(event)) }
         if transformGesture != nil {
             updateTransform(at: location(event), modifiers: event.modifierFlags)
@@ -714,13 +740,13 @@ final class DrawingView: NSView {
         if quickStroke != nil { updateQuickStroke(at: location(event)); endQuickStroke() }
         if !moving.isEmpty { endMove() }
         if editingNode != nil { endNodeEdit() }
-        if let stroke {
+        if stroke != nil {
             if event.subtype == .tabletPoint {
                 let point = tabletPoint(event, at:location(event))
                 guard tabletInput.contactDevice == nil || tabletInput.contactDevice == point.device else { return }
                 _ = tabletInput.advance(point)
             } else if tabletInput.contactDevice == nil {
-                stroke.advance(to:mouseSample(event, at:location(event)), final:true)
+                advanceStroke(mouseSample(event, at:location(event)), final:true)
             }
             commitStroke()
         }
@@ -733,10 +759,12 @@ final class DrawingView: NSView {
         airbrushTimer?.invalidate()
         airbrushTimer = nil
         if let last = tabletInput.lastContact, stroke?.isAirbrush == false {
-            stroke?.advance(to:last, final:true)
+            advanceStroke(last, final:true)
         }
         stroke?.finish()
         stroke = nil
+        if perspectiveStroke != nil { perspectiveStroke = nil; needsDisplay = true }
+        if perspectiveDrag != nil { perspectiveDrag = nil; needsDisplay = true }
         tabletInput.end()
     }
 
@@ -788,6 +816,12 @@ final class DrawingView: NSView {
             return
         }
         if event.keyCode == 53 {
+            if workspace.editPerspective {
+                perspectiveDrag = nil
+                workspace.editPerspective = false
+                needsDisplay = true
+                return
+            }
             if transformSession != nil { discardTransform(); return }
             if !selectPoints.isEmpty { selectPoints.removeAll(); selectHover = nil; needsDisplay = true; return }
             if workspace.quickMask { toggleQuickMask(); return }
@@ -1176,6 +1210,109 @@ final class DrawingView: NSView {
             context.fillEllipse(in:circle); context.strokeEllipse(in:circle)
         }
         context.restoreGState()
+    }
+
+    private func advanceStroke(_ sample: PenSample, final: Bool = false) {
+        let previous = perspectiveStroke?.family
+        let projected = perspectiveStroke?.project(sample, final:final) ?? sample
+        if perspectiveStroke?.family != previous { needsDisplay = true }
+        stroke?.advance(to:projected, final:final)
+    }
+
+    func setPerspectiveCount(_ count: Int) {
+        commitStroke()
+        perspectiveDrag = nil
+        if count == 0 {
+            workspace.editPerspective = false
+            painting.setPerspective(nil, action:"Remove Perspective Ruler")
+            return
+        }
+        let width = Double(painting.width), height = Double(painting.height)
+        var ruler = PerspectiveRuler.centered(count:count, width:width, height:height)
+        if let existing = painting.perspective {
+            for index in 0..<min(existing.points.count,ruler.points.count) {
+                ruler.points[index] = existing.points[index]
+            }
+        }
+        workspace.showAssistants = true
+        workspace.editPerspective = true
+        painting.setPerspective(ruler, action:"Set Perspective Ruler")
+        needsDisplay = true
+    }
+
+    private func beginPerspectiveEdit(at view: CGPoint) {
+        guard let ruler = painting.perspective,
+              let index = ruler.points.firstIndex(where:{
+                  let p = viewPoint($0)
+                  return hypot(view.x-p.x,view.y-p.y) <= 12
+              }) else { return }
+        perspectiveDrag = (index,ruler)
+    }
+
+    private func movePerspectivePoint(to view: CGPoint) {
+        guard var drag = perspectiveDrag else { return }
+        let point = documentPoint(view)
+        drag.ruler.points[drag.index] = CGPoint(x:max(-65536,min(65536,point.x)),y:max(-65536,min(65536,point.y)))
+        perspectiveDrag = drag
+        needsDisplay = true
+    }
+
+    private func drawPerspective(in context: CGContext) {
+        guard let ruler = perspectiveDrag?.ruler ?? painting.perspective else { return }
+        let page = paper
+        let furthestPoint = ruler.points.map {
+            let view = viewPoint($0)
+            return hypot(view.x-page.midX,view.y-page.midY)
+        }.max() ?? 0
+        let extent = hypot(page.width,page.height) + furthestPoint
+        let colors: [NSColor] = [.systemTeal,.systemBlue,.systemPurple]
+        context.saveGState()
+        context.clip(to:page)
+        context.setLineWidth(1)
+        func draw(_ center: CGPoint, _ axis: CGVector) {
+            let start = CGPoint(x:center.x-axis.dx*extent,y:center.y-axis.dy*extent)
+            let end = CGPoint(x:center.x+axis.dx*extent,y:center.y+axis.dy*extent)
+            context.move(to:start); context.addLine(to:end)
+        }
+        for (index, point) in ruler.points.enumerated() {
+            let center = viewPoint(point)
+            context.setStrokeColor(colors[index].withAlphaComponent(0.27).cgColor)
+            for i in 0..<12 {
+                let a = Double(i) * .pi / 12
+                draw(center,CGVector(dx:cos(a),dy:sin(a)))
+            }
+            context.strokePath()
+        }
+        context.setStrokeColor(NSColor.systemTeal.withAlphaComponent(0.18).cgColor)
+        for i in 1..<8 {
+            let fraction = Double(i) / 8
+            if ruler.points.count == 1 {
+                draw(CGPoint(x:page.midX,y:page.minY+page.height*fraction),CGVector(dx:1,dy:0))
+            }
+            if ruler.points.count < 3 {
+                draw(CGPoint(x:page.minX+page.width*fraction,y:page.midY),CGVector(dx:0,dy:1))
+            }
+        }
+        context.strokePath()
+        if let stroke = perspectiveStroke, let family = stroke.family,
+           let axis = stroke.ruler.axis(family,through:stroke.origin) {
+            context.setStrokeColor(NSColor.systemPink.cgColor)
+            context.setLineWidth(1.5)
+            draw(viewPoint(stroke.origin),CGVector(dx:workspace.mirrored ? -axis.dx : axis.dx,dy:axis.dy))
+            context.strokePath()
+        }
+        context.restoreGState()
+        if workspace.editPerspective {
+            for (index, point) in ruler.points.enumerated() {
+                let view = viewPoint(point)
+                let handle = CGRect(x:view.x-6,y:view.y-6,width:12,height:12)
+                context.setFillColor(colors[index].cgColor)
+                context.fillEllipse(in:handle)
+                context.setStrokeColor(NSColor.white.cgColor)
+                context.setLineWidth(1.4)
+                context.strokeEllipse(in:handle)
+            }
+        }
     }
 
     private func beginGuide(at view: CGPoint) -> Bool {

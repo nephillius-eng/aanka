@@ -13,6 +13,7 @@ Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fix
 - Drag a panel by its grip to another dock. Drag outside the main window to float it, or use the panel’s placement menu. **Window** contains the panel list and workspace save, restore, and reset commands.
 - Use **V** for Move, **P** for Pen, and **A** for Edit Nodes. Use **B**, **E**, **I**, and **H** for Brush, Eraser, Eyedropper, and Hand. **Edit → Keyboard Shortcuts** changes the bindings.
 - Use Command-click to toggle a layer in the selection and Shift-click to select a range. Use a layer’s context menu to set its color label, set it as the key layer, clip it to the layer below, or manage its mask. Select the mask thumbnail to paint its grayscale coverage.
+- Use the **Perspective Ruler** menu in the tool options bar to add one, two, or three vanishing points. Drag the handles, then click **Done Editing Ruler** or press Escape. **Snap to Assistants** locks a stroke to the direction it begins in. Use **Snap Strength** for partial snapping. Perspective rulers are saved with the drawing.
 - Drag guides from the rulers. Set alignment targets in the Move options bar and toggle grid, guides, and snapping in the ruler menu. Hover over an alignment icon to see its command.
 - Use **File → Import Photoshop Brushes** for ABR packs. Edit size and spacing from an imported preset’s context menu.
 
