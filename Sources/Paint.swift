@@ -285,6 +285,7 @@ final class Painting: ObservableObject {
     @Published var guides: [CanvasGuide] = []
     @Published var perspective: PerspectiveRuler?
     @Published var symmetry: SymmetryRuler?
+    @Published var geometricRuler: GeometricRuler?
     @Published private(set) var contentVersion = 0
     private(set) var depth = 8
     private(set) var profile: Data?
@@ -312,7 +313,8 @@ final class Painting: ObservableObject {
 
     func reset(width: Int, height: Int, layers: [PaintLayer], url: URL?, clean: Bool,
                depth: Int = 8, profile: Data? = nil, guides: [CanvasGuide] = [],
-               selectionChannels: [SelectionChannel] = [], perspective: PerspectiveRuler? = nil, symmetry: SymmetryRuler? = nil) {
+               selectionChannels: [SelectionChannel] = [], perspective: PerspectiveRuler? = nil, symmetry: SymmetryRuler? = nil,
+               geometricRuler: GeometricRuler? = nil) {
         self.width = width
         self.height = height
         self.layers = layers
@@ -323,6 +325,7 @@ final class Painting: ObservableObject {
         self.guides = guides
         self.perspective = perspective
         self.symmetry = symmetry
+        self.geometricRuler = geometricRuler
         self.selectionChannels = selectionChannels
         self.selection = nil
         self.lastSelection = nil

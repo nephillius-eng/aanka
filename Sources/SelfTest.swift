@@ -804,3 +804,77 @@ func runFisheyeChecks() throws {
     let reopened = try DrawingFiles.load(url)
     try check(reopened.perspective == ruler, "Fisheye lens stays editable after reopen")
 }
+
+func runGeometricRulerChecks() throws {
+    func check(_ value: @autoclosure () -> Bool,_ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    let levels = GeometricRuler.Kind.allCases.map { GeometricRuler(kind:$0,width:200,height:160) }
+    try check(levels.allSatisfy { $0.valid && !$0.guides(width:200,height:160).isEmpty },
+              "Every geometric ruler has finite default handles and visible guides")
+    let center = CGPoint(x:80,y:70)
+    let origin = CGPoint(x:104,y:70)
+    func sample(_ x: Double,_ y: Double) -> PenSample {
+        PenSample(point:CGPoint(x:x,y:y),pressure:0.75,tilt:CGVector(dx:0.2,dy:0.3),time:1)
+    }
+    func close(_ point: CGPoint,_ x: Double,_ y: Double) -> Bool {
+        hypot(point.x-x,point.y-y)<0.01
+    }
+    let linear = GeometricRuler(kind:.linear,points:[center,origin])
+    let parallel = GeometricRuler(kind:.parallel,points:[center,origin])
+    func projected(_ ruler: GeometricRuler,_ point: PenSample) -> PenSample? {
+        ruler.constraint(from:CGPoint(x:56,y:34))?.project(point,strength:1)
+    }
+    let source = sample(114,60)
+    let onLine = projected(linear,source)
+    try check(onLine?.point == CGPoint(x:114,y:70) && onLine?.pressure == source.pressure &&
+              onLine?.tilt == source.tilt && onLine?.time == source.time,
+              "The fixed line projects positions and carries all brush input channels")
+    try check(projected(parallel,source)?.point == CGPoint(x:114,y:34),
+              "A parallel constraint goes through the contact point")
+
+    let curve = GeometricRuler(kind:.bezier,points:[CGPoint(x:40,y:100),CGPoint(x:60,y:60),
+                                                    CGPoint(x:100,y:60),CGPoint(x:120,y:100)])
+    try check(projected(curve,sample(80,64)).map { close($0.point,80,70) } == true,
+              "Bézier snapping follows the cubic path")
+    var ellipse = GeometricRuler(kind:.ellipse,points:[center,origin,CGPoint(x:80,y:81)])
+    try check(projected(ellipse,sample(80,89)).map { close($0.point,80,81) } == true,
+              "Ellipse snaps to the shorter radius")
+    ellipse.moveHandle(1,to:CGPoint(x:80,y:94))
+    try check(projected(ellipse,sample(60,70)).map { close($0.point,69,70) } == true,
+              "The ellipse angle handle rotates both perpendicular axes")
+
+    let concentric = GeometricRuler(kind:.concentric,points:[center])
+    var ring = GeometricStroke(ruler:concentric,start:origin,threshold:4,strength:1)
+    try check(close(ring.project(sample(80,100)).point,80,94) &&
+              close(ring.project(sample(80,70)).point,80,94),
+              "A concentric stroke keeps its starting radius when crossing the center")
+    let focus = GeometricRuler(kind:.focus,points:[center])
+    var focusStroke = GeometricStroke(ruler:focus,start:center,threshold:4,strength:1)
+    _ = focusStroke.project(sample(96,70))
+    try check(close(focusStroke.project(sample(104,83)).point,104,70), "A stroke from the focus point picks a direction once")
+
+    let painting = Painting()
+    let layer = PaintLayer("Geometric Ruler")
+    painting.reset(width:160,height:140,layers:[layer],url:nil,clean:true)
+    painting.setGeometricRuler(curve,action:"Bézier Ruler")
+    var assistant = GeometricStroke(ruler:curve,start:CGPoint(x:45,y:84),threshold:4,strength:1)
+    let start = assistant.project(PenSample(point:CGPoint(x:45,y:84),pressure:1))
+    let stroke = BrushStroke(painting:painting,layer:layer,
+        settings:BrushSettings(tip:.ink,pigment:Pigment(0x303050),diameter:6,opacity:1,smoothing:0,erasing:false),start:start)
+    for x in 46...114 {
+        let point = PenSample(point:CGPoint(x:Double(x),y:64),pressure:1)
+        stroke.advance(to:assistant.project(point),final:x==114)
+    }
+    stroke.finish()
+    try check(painting.sample(at:CGPoint(x:80.5,y:70.5)) != Pigment(0xFFFFFF) &&
+              painting.sample(at:CGPoint(x:80.5,y:62.5)) == Pigment(0xFFFFFF),
+              "The raster stroke follows the curved ruler rather than the raw pointer position")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".aanka")
+    defer { try? FileManager.default.removeItem(at:url) }
+    try DrawingFiles.save(painting,to:url)
+    let reopened = try DrawingFiles.load(url)
+    try check(reopened.geometricRuler == curve, "The editable ruler persists in the native file")
+    painting.undo()
+    try check(layer.tiles.isEmpty && painting.geometricRuler == curve, "Undo removes paint before ruler geometry")
+}

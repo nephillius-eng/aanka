@@ -154,7 +154,7 @@ struct Studio: View {
                     ForEach(StabilizerKind.allCases) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().fixedSize().help("Position stabilization")
                 icon("slider.horizontal.3", "Brush Settings") { docks.reveal(.brushSettings) }
-                if painting.perspective != nil || painting.symmetry != nil {
+                if painting.perspective != nil || painting.symmetry != nil || painting.geometricRuler != nil {
                     Toggle("Snap to Assistants", isOn:$workspace.snapAssistants).toggleStyle(.checkbox).fixedSize()
                 }
                 if workspace.quickMask {
@@ -183,8 +183,12 @@ struct Studio: View {
             if workspace.editSymmetry && workspace.showSymmetry && painting.symmetry != nil {
                 Button("Done Editing Symmetry") { workspace.editSymmetry = false }.fixedSize()
             }
+            if workspace.editGeometricRuler && workspace.showGeometricRuler && painting.geometricRuler != nil {
+                Button("Done Editing Geometry") { workspace.editGeometricRuler = false }.fixedSize()
+            }
             perspectiveMenu
             symmetryMenu
+            geometricMenu
             Menu {
                 Toggle("Rulers", isOn: $workspace.rulers)
                 Toggle("Guides", isOn: $workspace.showGuides)
@@ -230,7 +234,7 @@ struct Studio: View {
                 Toggle("Snap to Assistants", isOn:$workspace.snapAssistants)
                 Menu("Snap Strength") {
                     ForEach([0,25,50,75,100], id:\.self) { percent in
-                        Button("\(percent)%") { workspace.perspectiveStrength = Double(percent) / 100 }
+                        Button("\(percent)%") { workspace.assistantStrength = Double(percent) / 100 }
                     }
                 }
                 Button("Remove Perspective Ruler") { workspace.canvas?.setPerspectiveCount(0) }
@@ -240,7 +244,7 @@ struct Studio: View {
             .accessibilityLabel("Perspective Ruler").help("Perspective Ruler")
             .onChange(of:workspace.showAssistants) { _ in workspace.canvas?.needsDisplay = true }
             .onChange(of:workspace.editPerspective) { enabled in
-                if enabled { workspace.showAssistants = true; workspace.editSymmetry = false }
+                if enabled { workspace.showAssistants = true; workspace.editSymmetry = false; workspace.editGeometricRuler = false }
                 workspace.canvas?.needsDisplay = true
             }
     }
@@ -275,7 +279,40 @@ struct Studio: View {
             .onChange(of:workspace.snapSymmetry) { _ in workspace.canvas?.needsDisplay = true }
             .onChange(of:workspace.snapAssistants) { _ in workspace.canvas?.needsDisplay = true }
             .onChange(of:workspace.editSymmetry) { enabled in
-                if enabled { workspace.showSymmetry = true; workspace.editPerspective = false }
+                if enabled { workspace.showSymmetry = true; workspace.editPerspective = false; workspace.editGeometricRuler = false }
+                workspace.canvas?.needsDisplay = true
+            }
+    }
+
+    private var geometricMenu: some View {
+        Menu {
+            ForEach(GeometricRuler.Kind.allCases,id:\.self) { kind in
+                Button(kind.rawValue) { workspace.canvas?.setGeometricRuler(kind) }
+            }
+            if painting.geometricRuler != nil {
+                Divider()
+                Toggle("Show Geometric Ruler",isOn:$workspace.showGeometricRuler)
+                Toggle("Use Geometric Ruler for Snapping",isOn:$workspace.useGeometricRuler)
+                Toggle("Edit Ruler Handles",isOn:$workspace.editGeometricRuler)
+                Menu("Snap Strength") {
+                    ForEach([0,25,50,75,100],id:\.self) { percent in
+                        Button("\(percent)%") { workspace.assistantStrength = Double(percent)/100 }
+                    }
+                }
+                Button("Remove Geometric Ruler") { workspace.canvas?.setGeometricRuler(nil) }
+            }
+        } label: { Image(systemName:"point.3.connected.trianglepath.dotted") }
+            .menuStyle(.borderlessButton).fixedSize()
+            .accessibilityLabel("Geometric Rulers").help("Geometric Rulers")
+            .onChange(of:workspace.showGeometricRuler) { _ in workspace.canvas?.needsDisplay = true }
+            .onChange(of:workspace.useGeometricRuler) { _ in workspace.canvas?.needsDisplay = true }
+            .onChange(of:workspace.snapAssistants) { _ in workspace.canvas?.needsDisplay = true }
+            .onChange(of:workspace.editGeometricRuler) { enabled in
+                if enabled {
+                    workspace.showGeometricRuler = true
+                    workspace.editPerspective = false
+                    workspace.editSymmetry = false
+                }
                 workspace.canvas?.needsDisplay = true
             }
     }

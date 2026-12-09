@@ -40,9 +40,12 @@ final class Workspace: ObservableObject {
     @Published var snapGrid = false
     @Published var snapArtwork = true
     @Published var snapAssistants = true
-    @Published var perspectiveStrength = 1.0
+    @Published var assistantStrength = 1.0
     @Published var showAssistants = true
     @Published var editPerspective = false
+    @Published var showGeometricRuler = true
+    @Published var useGeometricRuler = true
+    @Published var editGeometricRuler = false
     @Published var snapSymmetry = true
     @Published var showSymmetry = true
     @Published var editSymmetry = false
@@ -198,6 +201,9 @@ final class DrawingView: NSView {
     private var cursorArea: NSTrackingArea?
     private var sampling = false
     private var symmetryDrag: (rotating:Bool, ruler:SymmetryRuler)?
+    private var geometricStroke: GeometricStroke?
+    private var geometricDrag: (index:Int, ruler:GeometricRuler)?
+    private var geometricGuides: (ruler:GeometricRuler, width:Int, height:Int, guides:[RulerConstraint])?
     private var perspectiveStroke: PerspectiveStroke?
     private var perspectiveDrag: (index:Int, ruler:PerspectiveRuler)?
     private var fisheyeGrid: (projection:FisheyeProjection, curves:[(axis:Int, path:[CGPoint])])?
@@ -236,6 +242,9 @@ final class DrawingView: NSView {
             self?.discardTransform(restore: false)
             self?.symmetryDrag = nil
             self?.workspace.editSymmetry = false
+            self?.geometricDrag = nil
+            self?.workspace.editGeometricRuler = false
+            self?.workspace.useGeometricRuler = self?.painting.geometricRuler != nil
             self?.perspectiveDrag = nil
             self?.workspace.editPerspective = false
             self?.workspace.quickMask = false
@@ -454,6 +463,7 @@ final class DrawingView: NSView {
         }
         if workspace.showAssistants { drawPerspective(in:context) }
         if workspace.showSymmetry { drawSymmetry(in:context) }
+        if workspace.showGeometricRuler { drawGeometricRuler(in:context) }
         if let smartX { drawLine(vertical: true, position: smartX, context: context, color: .magenta, page: page) }
         if let smartY { drawLine(vertical: false, position: smartY, context: context, color: .magenta, page: page) }
         if workspace.tool == .pen || workspace.tool == .nodes { drawVectorTool(in: context) }
@@ -661,6 +671,11 @@ final class DrawingView: NSView {
         let point = location(event)
         moveCursor(to: point)
         if space || workspace.tool == .hand { beginPan(point); return }
+        if workspace.editGeometricRuler && workspace.showGeometricRuler && painting.geometricRuler != nil,
+           !workspace.rulers || (point.x >= rulerWidth && point.y >= rulerWidth) {
+            beginGeometricEdit(at:point)
+            return
+        }
         if workspace.editSymmetry && workspace.showSymmetry && painting.symmetry != nil,
            !workspace.rulers || (point.x >= rulerWidth && point.y >= rulerWidth) {
             beginSymmetryEdit(at:point)
@@ -697,10 +712,17 @@ final class DrawingView: NSView {
             opacity:workspace.opacity, smoothing:workspace.smoothing, erasing:erasing,
             stamp:physicalEraser ? nil : workspace.imported,
             profile:physicalEraser ? .standard(.eraser) : workspace.brushProfile)
-        let first = contact?.sample ?? mouseSample(event, at:point)
-        if workspace.snapAssistants, workspace.perspectiveStrength > 0, let ruler = painting.perspective {
-            perspectiveStroke = PerspectiveStroke(ruler:ruler, origin:first.point, threshold:5 / zoom,
-                                                  strength:workspace.perspectiveStrength)
+        var first = contact?.sample ?? mouseSample(event, at:point)
+        if workspace.snapAssistants && workspace.assistantStrength > 0 {
+            if workspace.useGeometricRuler, let ruler = painting.geometricRuler {
+                geometricStroke = GeometricStroke(ruler:ruler,start:first.point,threshold:5 / zoom,
+                                                  strength:workspace.assistantStrength)
+                first = geometricStroke?.project(first) ?? first
+                needsDisplay = true
+            } else if let ruler = painting.perspective {
+                perspectiveStroke = PerspectiveStroke(ruler:ruler, origin:first.point, threshold:5 / zoom,
+                                                      strength:workspace.assistantStrength)
+            }
         }
         let symmetry = workspace.snapAssistants && workspace.snapSymmetry ? painting.symmetry : nil
         stroke = BrushStroke(painting:painting, layer:layer, settings:settings, start:first, symmetry:symmetry)
@@ -719,6 +741,7 @@ final class DrawingView: NSView {
         moveCursor(to: point)
         if dragging { dragPan(point); return }
         if sampling { pick(point); return }
+        if geometricDrag != nil { moveGeometricHandle(to:point); return }
         if symmetryDrag != nil { moveSymmetryHandle(to:point); return }
         if perspectiveDrag != nil { movePerspectivePoint(to:point); return }
         if guideDrag != nil { updateGuide(at: point); return }
@@ -737,6 +760,13 @@ final class DrawingView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if geometricDrag != nil {
+            moveGeometricHandle(to:location(event))
+            if let ruler = geometricDrag?.ruler { painting.setGeometricRuler(ruler,action:"Adjust Geometric Ruler") }
+            geometricDrag = nil
+            needsDisplay = true
+            return
+        }
         if let drag = symmetryDrag {
             moveSymmetryHandle(to:location(event))
             if let edited = symmetryDrag?.ruler {
@@ -790,6 +820,11 @@ final class DrawingView: NSView {
         }
         stroke?.finish()
         stroke = nil
+        if geometricStroke != nil || geometricDrag != nil {
+            geometricStroke = nil
+            geometricDrag = nil
+            needsDisplay = true
+        }
         if perspectiveStroke != nil { perspectiveStroke = nil; needsDisplay = true }
         if perspectiveDrag != nil { perspectiveDrag = nil; needsDisplay = true }
         if symmetryDrag != nil { symmetryDrag = nil; needsDisplay = true }
@@ -844,6 +879,12 @@ final class DrawingView: NSView {
             return
         }
         if event.keyCode == 53 {
+            if workspace.editGeometricRuler {
+                geometricDrag = nil
+                workspace.editGeometricRuler = false
+                needsDisplay = true
+                return
+            }
             if workspace.editSymmetry {
                 symmetryDrag = nil
                 workspace.editSymmetry = false
@@ -1247,6 +1288,12 @@ final class DrawingView: NSView {
     }
 
     private func advanceStroke(_ sample: PenSample, final: Bool = false) {
+        if geometricStroke != nil {
+            let known = geometricStroke?.constraint != nil
+            if let projected = geometricStroke?.project(sample,final:final) { stroke?.advance(to:projected,final:final) }
+            if !known && geometricStroke?.constraint != nil { needsDisplay = true }
+            return
+        }
         let previous = perspectiveStroke?.family
         let projected = perspectiveStroke?.project(sample, final:final) ?? sample
         if perspectiveStroke?.family != previous { needsDisplay = true }
@@ -1271,6 +1318,8 @@ final class DrawingView: NSView {
         workspace.showAssistants = true
         workspace.editSymmetry = false
         workspace.editPerspective = true
+        workspace.useGeometricRuler = false
+        workspace.editGeometricRuler = false
         painting.setPerspective(ruler, action:"Set Perspective Ruler")
         needsDisplay = true
     }
@@ -1282,6 +1331,8 @@ final class DrawingView: NSView {
         workspace.showAssistants = true
         workspace.editSymmetry = false
         workspace.editPerspective = true
+        workspace.useGeometricRuler = false
+        workspace.editGeometricRuler = false
         painting.setPerspective(PerspectiveRuler(points:[],fisheye:projection),action:"Set Fisheye Ruler")
         needsDisplay = true
     }
@@ -1425,6 +1476,7 @@ final class DrawingView: NSView {
         workspace.snapSymmetry = true
         workspace.editPerspective = false
         workspace.editSymmetry = true
+        workspace.editGeometricRuler = false
         let center = CGPoint(x:Double(painting.width)/2,y:Double(painting.height)/2)
         painting.setSymmetry(SymmetryRuler(center:center),action:"Add Symmetry Ruler")
         needsDisplay = true
@@ -1494,6 +1546,94 @@ final class DrawingView: NSView {
             for (index,point) in [center,handle].enumerated() {
                 let rect = CGRect(x:point.x-6,y:point.y-6,width:12,height:12)
                 context.setFillColor((index == 0 ? color : .white).cgColor)
+                context.fillEllipse(in:rect)
+                context.strokeEllipse(in:rect)
+            }
+            context.restoreGState()
+        }
+    }
+
+    func setGeometricRuler(_ kind: GeometricRuler.Kind?) {
+        commitStroke()
+        if let kind {
+            workspace.showGeometricRuler = true
+            workspace.useGeometricRuler = true
+            workspace.editGeometricRuler = true
+            workspace.editPerspective = false
+            workspace.editSymmetry = false
+            let ruler = GeometricRuler(kind:kind,width:Double(painting.width),height:Double(painting.height))
+            painting.setGeometricRuler(ruler,action:"Add " + kind.rawValue)
+        } else {
+            workspace.editGeometricRuler = false
+            painting.setGeometricRuler(nil,action:"Remove Geometric Ruler")
+        }
+        needsDisplay = true
+    }
+
+    private func beginGeometricEdit(at point: CGPoint) {
+        guard let ruler = painting.geometricRuler,
+              let index = ruler.points.firstIndex(where:{
+                  let view = viewPoint($0)
+                  return hypot(point.x-view.x,point.y-view.y) <= 12
+              }) else { return }
+        geometricDrag = (index,ruler)
+    }
+
+    private func moveGeometricHandle(to point: CGPoint) {
+        guard var drag = geometricDrag else { return }
+        drag.ruler.moveHandle(drag.index,to:documentPoint(point))
+        geometricDrag = drag
+        needsDisplay = true
+    }
+
+    private func drawGeometricRuler(in context: CGContext) {
+        guard let ruler = geometricDrag?.ruler ?? painting.geometricRuler else { return }
+        let width = painting.width, height = painting.height
+        if geometricGuides?.ruler != ruler || geometricGuides?.width != width || geometricGuides?.height != height {
+            geometricGuides = (ruler,width,height,ruler.guides(width:Double(width),height:Double(height)))
+        }
+        let page = paper
+        let color = NSColor.systemMint
+        func draw(_ constraint: RulerConstraint) {
+            switch constraint {
+            case let .line(origin,axis):
+                let span = hypot(Double(width),Double(height))+hypot(origin.x-Double(width)/2,origin.y-Double(height)/2)
+                context.move(to:viewPoint(CGPoint(x:origin.x-span*axis.dx,y:origin.y-span*axis.dy)))
+                context.addLine(to:viewPoint(CGPoint(x:origin.x+span*axis.dx,y:origin.y+span*axis.dy)))
+            case let .circle(origin,distance):
+                let center = viewPoint(origin), radius = zoom*distance
+                context.addEllipse(in:CGRect(x:center.x-radius,y:center.y-radius,width:2*radius,height:2*radius))
+            case .path(let points):
+                context.addLines(between:points.map(viewPoint))
+            }
+            context.strokePath()
+        }
+        context.saveGState()
+        context.clip(to:page)
+        context.setLineWidth(1)
+        context.setStrokeColor(color.withAlphaComponent(workspace.useGeometricRuler && workspace.snapAssistants ? 0.64 : 0.25).cgColor)
+        for guide in geometricGuides?.guides ?? [] { draw(guide) }
+        if let constraint = geometricStroke?.constraint {
+            context.setStrokeColor(NSColor.systemPink.cgColor)
+            context.setLineWidth(1.5)
+            draw(constraint)
+        }
+        context.restoreGState()
+        if workspace.editGeometricRuler {
+            let handles = ruler.points.map(viewPoint)
+            context.saveGState()
+            context.setLineWidth(1.2)
+            context.setStrokeColor(color.cgColor)
+            if ruler.kind == .bezier {
+                context.move(to:handles[0]); context.addLine(to:handles[1])
+                context.move(to:handles[2]); context.addLine(to:handles[3])
+            } else if ruler.kind == .ellipse {
+                context.move(to:handles[1]); context.addLine(to:handles[0]); context.addLine(to:handles[2])
+            }
+            context.strokePath()
+            for point in handles {
+                let rect = CGRect(x:point.x-6,y:point.y-6,width:12,height:12)
+                context.setFillColor(NSColor.white.cgColor)
                 context.fillEllipse(in:rect)
                 context.strokeEllipse(in:rect)
             }
