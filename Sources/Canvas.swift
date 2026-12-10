@@ -7,10 +7,12 @@ final class Workspace: ObservableObject {
     @Published var tip = BrushTip.ink
     @Published var pigment = Pigment(0x292421)
     @Published var alternate = Pigment(0xFFFFFF)
-    @Published var diameter = BrushTip.ink.diameter
+    @Published private(set) var recentColors = ColorBook.read("recent") ?? []
+    @Published private(set) var colorSwatches = ColorBook.read("swatches") ?? ColorBook.defaults.map(Pigment.init)
+    @Published var diameter = BrushTip.ink.diameter { didSet { saveQuickSettings() } }
     @Published var eraserDiameter = 42.0
-    @Published var opacity = 1.0
-    @Published var smoothing = 0.24
+    @Published var opacity = 1.0 { didSet { saveQuickSettings() } }
+    @Published var smoothing = 0.24 { didSet { saveQuickSettings() } }
     @Published var enginePreset: StrokeEngine?
     @Published var brushProfile = BrushProfile() {
         didSet {
@@ -61,6 +63,8 @@ final class Workspace: ObservableObject {
     @Published var selectionWidth = 200
     @Published var selectionHeight = 200
     @Published var showTabletInput = false
+    @Published var pickFromLayer = false
+    @Published var pickRadius = 0
     @Published var quickMask = false
     @Published var transformMode = TransformMode.free
     @Published var transformOutlineOnly = false
@@ -80,14 +84,35 @@ final class Workspace: ObservableObject {
 
     init() { readProfile(default: BrushProfile()) }
 
-    private func readProfile(default design: BrushProfile) {
+    private var defaultQuickSettings: BrushQuickSettings {
+        BrushQuickSettings(diameter:min(300,max(1,imported?.diameter ?? enginePreset?.defaultSize ?? tip.diameter)),
+                           opacity:max(0.01,brushUnit(imported?.presetOpacity ?? 1)),smoothing:0.24)
+    }
+
+    private func readProfile(default design: BrushProfile, reset: Bool = false) {
+        let profile = reset ? design : profiles[presetKey] ?? design
+        let quick = profile.quickSettings.flatMap { $0.valid ? $0 : nil } ?? defaultQuickSettings
         switchingProfile = true
-        brushProfile = profiles[presetKey] ?? design
+        diameter = quick.diameter
+        opacity = quick.opacity
+        smoothing = quick.smoothing
         switchingProfile = false
+        if reset { brushProfile = profile }
+        else {
+            switchingProfile = true
+            brushProfile = profile
+            switchingProfile = false
+        }
+    }
+
+    private func saveQuickSettings() {
+        guard !switchingProfile else { return }
+        let settings = BrushQuickSettings(diameter:diameter,opacity:opacity,smoothing:smoothing)
+        if settings.valid && brushProfile.quickSettings != settings { brushProfile.quickSettings = settings }
     }
 
     func resetBrushProfile() {
-        brushProfile = imported?.design ?? enginePreset.map(BrushProfile.standard) ?? BrushProfile()
+        readProfile(default:imported?.design ?? enginePreset.map(BrushProfile.standard) ?? BrushProfile(),reset:true)
     }
 
     var activeDiameter: Double {
@@ -103,7 +128,6 @@ final class Workspace: ObservableObject {
         self.tip = tip
         imported = nil
         enginePreset = nil
-        diameter = tip.diameter
         readProfile(default: BrushProfile())
         if let canvas { canvas.changeTool(.brush) } else { tool = .brush }
     }
@@ -111,8 +135,7 @@ final class Workspace: ObservableObject {
     func choose(_ brush: ImportedBrush) {
         imported = brush
         enginePreset = nil
-        diameter = brush.diameter
-        if let presetOpacity = brush.presetOpacity { opacity = max(0.01,presetOpacity) }
+        tip = .ink
         readProfile(default: brush.design ?? BrushProfile())
         if let canvas { canvas.changeTool(.brush) } else { tool = .brush }
     }
@@ -121,7 +144,6 @@ final class Workspace: ObservableObject {
         imported = nil
         tip = .ink
         enginePreset = engine
-        diameter = engine.defaultSize
         readProfile(default: BrushProfile.standard(engine))
         if let canvas { canvas.changeTool(.brush) } else { tool = .brush }
     }
@@ -129,22 +151,28 @@ final class Workspace: ObservableObject {
     func sample(for tip: BrushTip) -> BrushSampleRequest {
         let key = "tip/" + tip.rawValue
         if key == presetKey && tool == .brush { return activeBrushSample(detailed:false) }
-        return BrushSampleRequest(id:key,tip:tip,design:profiles[key] ?? BrushProfile(),stamp:nil,size:tip.diameter,
-                                  opacity:1,smoothing:0.18,pigment:Pigment(0xFAEFE1),detailed:false)
+        let design = profiles[key] ?? BrushProfile()
+        let quick = design.quickSettings
+        return BrushSampleRequest(id:key,tip:tip,design:design,stamp:nil,size:quick?.diameter ?? tip.diameter,
+                                  opacity:quick?.opacity ?? 1,smoothing:quick?.smoothing ?? 0.24,pigment:Pigment(0xFAEFE1),detailed:false)
     }
 
     func sample(for engine: StrokeEngine) -> BrushSampleRequest {
         let key = "engine/" + engine.rawValue
         if key == presetKey && tool == .brush { return activeBrushSample(detailed:false) }
-        return BrushSampleRequest(id:key,tip:.ink,design:profiles[key] ?? .standard(engine),stamp:nil,size:engine.defaultSize,
-                                  opacity:1,smoothing:0.18,pigment:Pigment(0xFAEFE1),detailed:false)
+        let design = profiles[key] ?? .standard(engine)
+        let quick = design.quickSettings
+        return BrushSampleRequest(id:key,tip:.ink,design:design,stamp:nil,size:quick?.diameter ?? engine.defaultSize,
+                                  opacity:quick?.opacity ?? 1,smoothing:quick?.smoothing ?? 0.24,pigment:Pigment(0xFAEFE1),detailed:false)
     }
 
     func sample(for brush: ImportedBrush) -> BrushSampleRequest {
         let key = "abr/" + brush.id.uuidString
         if key == presetKey && tool == .brush { return activeBrushSample(detailed:false) }
-        return BrushSampleRequest(id:key,tip:.ink,design:profiles[key] ?? brush.design ?? BrushProfile(),
-                                  stamp:brush,size:brush.diameter,opacity:brush.presetOpacity ?? 1,smoothing:0.18,
+        let design = profiles[key] ?? brush.design ?? BrushProfile()
+        let quick = design.quickSettings
+        return BrushSampleRequest(id:key,tip:.ink,design:design,stamp:brush,size:quick?.diameter ?? brush.diameter,
+                                  opacity:quick?.opacity ?? brush.presetOpacity ?? 1,smoothing:quick?.smoothing ?? 0.24,
                                   pigment:Pigment(0xFAEFE1),detailed:false)
     }
 
@@ -156,6 +184,24 @@ final class Workspace: ObservableObject {
         return BrushSampleRequest(id:presetKey,tip:tip,design:design,stamp:imported,size:activeDiameter,
                                   opacity:opacity,smoothing:smoothing,
                                   pigment:detailed ? pigment : Pigment(0xFAEFE1),detailed:detailed)
+    }
+
+    func rememberColor(_ color: Pigment) {
+        let next = ColorBook.inserting(color,into:recentColors)
+        guard next != recentColors else { return }
+        recentColors = next
+        ColorBook.write(next,"recent")
+    }
+
+    func addSwatch(_ color: Pigment) {
+        guard !colorSwatches.contains(color), colorSwatches.count < 256 else { return }
+        colorSwatches.append(color)
+        ColorBook.write(colorSwatches,"swatches")
+    }
+
+    func removeSwatch(_ color: Pigment) {
+        colorSwatches.removeAll { $0 == color }
+        ColorBook.write(colorSwatches,"swatches")
     }
 
     func swapColors() {
@@ -824,6 +870,7 @@ final class DrawingView: NSView {
         if let last = tabletInput.lastContact, stroke?.isAirbrush == false {
             advanceStroke(last, final:true)
         }
+        if let pigment = stroke?.usedForeground { workspace.rememberColor(pigment) }
         stroke?.finish()
         stroke = nil
         if geometricStroke != nil || geometricDrag != nil {
@@ -838,7 +885,11 @@ final class DrawingView: NSView {
     }
 
     private func pick(_ point: CGPoint) {
-        if let color = painting.sample(at: documentPoint(point)) { workspace.pigment = color }
+        let layer = workspace.pickFromLayer ? painting.activeLayer : nil
+        if workspace.pickFromLayer && layer == nil { return }
+        if let color = painting.sample(at:documentPoint(point),radius:workspace.pickRadius,source:layer) {
+            workspace.pigment = color
+        }
     }
 
     private func beginPan(_ point: CGPoint) {

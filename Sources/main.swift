@@ -14,6 +14,7 @@ if CommandLine.arguments.contains("--self-test") {
         try runFisheyeChecks()
         try runGeometricRulerChecks()
         try runLetteringChecks()
+        try runColorToolChecks()
         try runSymmetryChecks()
         print("Aanka self-test passed")
     } catch {

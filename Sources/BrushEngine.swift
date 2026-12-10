@@ -154,7 +154,18 @@ struct DualBitmap: Codable, Equatable {
     }
 }
 
+struct BrushQuickSettings: Codable, Equatable {
+    var diameter: Double
+    var opacity: Double
+    var smoothing: Double
+
+    var valid: Bool {
+        (1...300).contains(diameter) && (0.01...1).contains(opacity) && (0...1).contains(smoothing)
+    }
+}
+
 struct BrushProfile: Codable, Equatable {
+    var quickSettings: BrushQuickSettings?
     var engine: StrokeEngine = .pixel
     var stabilizer: StabilizerKind = .exponential
     var pressureSmoothing: Double = 0.24

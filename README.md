@@ -36,6 +36,12 @@ Use **R** for marquee, lasso, or color selection. Shift adds, Option subtracts, 
 
 Use **⌘T** on raster artwork for Free Transform. Drag inside the box to move, drag a corner to scale, or use the rotation handle. Shift constrains proportions or rotation, and Option skews a free-transform edge. Choose Perspective for independent corners, or Warp for a 3 × 3 control lattice. The options bar can transform only the selection outline. Press Return to apply or Escape to cancel.
 
+## Color and brush controls
+
+Open the **Color** dock for the hue wheel, saturation/value square, RGB/HSV/HSL sliders, and hex entry. Click either color chip to edit that channel. The dock remembers the last 16 painted colors and stores swatches added with **+**.
+
+The Eyedropper can sample the visible composite or active layer at a point or over an area up to 11 × 11 pixels. Brush presets remember diameter, opacity, and stabilization strength alongside their engine settings.
+
 ## Lettering
 
 Press **T** and click the canvas to add text. Select a range in the editor and use **Apply Style** to mix fonts, sizes, and colors. The editor supports bold and italic faces, alignment, tracking, line spacing, and optional wrapping to a width in canvas pixels. Click a text layer on the canvas with the Text tool or use **Layer → Edit Text Layer** to revise it.

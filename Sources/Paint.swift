@@ -486,16 +486,39 @@ final class Painting: ObservableObject {
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    func sample(at point: CGPoint) -> Pigment? {
+    func sample(at point: CGPoint,radius: Int = 0,source layer: PaintLayer? = nil) -> Pigment? {
         guard point.x >= 0, point.y >= 0, point.x < Double(width), point.y < Double(height) else { return nil }
-        let x = Int(point.x), y = Int(point.y)
-        guard let tile = renderedTile(TileKey(x: x / tileSize, y: y / tileSize)) else { return Pigment(0xFFFFFF) }
-        let offset = ((y % tileSize) * tileSize + x % tileSize) * 4
-        let white = 65535 - Int(tile.channel(offset + 3))
-        let c = (0..<3).map { CGFloat(min(65535, Int(tile.channel(offset + $0)) + white)) / 65535 } + [1]
-        let converted = CGColor(colorSpace: colorSpace, components: c)?.converted(to: paintSpace, intent: .defaultIntent, options: nil)
-        let rgb = (converted?.components ?? c).prefix(3).map { UInt32((min(1, max(0, $0)) * 255).rounded()) }
-        return Pigment(rgb[0] << 16 | rgb[1] << 8 | rgb[2])
+        let cx = Int(point.x), cy = Int(point.y), r = max(0,min(5,radius))
+        let origin = layer.map(absoluteOffset) ?? .zero
+        var cache: [TileKey:Tile] = [:]
+        var empty: Set<TileKey> = []
+        var total = SIMD3<Double>.zero
+        var weight = 0.0
+        for y in max(0,cy-r)...min(height-1,cy+r) {
+            for x in max(0,cx-r)...min(width-1,cx+r) {
+                let address = tileAddress(x,y)
+                if !empty.contains(address.key) && cache[address.key] == nil {
+                    let tile: Tile?
+                    if let layer { tile = TileCompositor(painting:self,key:address.key).rasterized(layer,origin:origin) }
+                    else { tile = renderedTile(address.key) }
+                    if let tile { cache[address.key] = tile } else { empty.insert(address.key) }
+                }
+                let tile = cache[address.key]
+                let i = address.index
+                let alpha = Double(tile?.channel(i+3) ?? 0)
+                let white = layer == nil ? 65535-alpha : 0
+                total += SIMD3(Double(tile?.channel(i) ?? 0)+white,
+                               Double(tile?.channel(i+1) ?? 0)+white,
+                               Double(tile?.channel(i+2) ?? 0)+white)
+                weight += layer == nil ? 65535 : alpha
+            }
+        }
+        guard weight > 0 else { return nil }
+        let channels = total/weight
+        let c = [channels.x,channels.y,channels.z,1].map { CGFloat(brushUnit($0)) }
+        let converted = CGColor(colorSpace:colorSpace,components:c)?.converted(to:paintSpace,intent:.defaultIntent,options:nil)
+        let rgb = (converted?.components ?? c).prefix(3).map(Double.init)
+        return StudioColor.rgb(rgb)
     }
 
 }
@@ -601,6 +624,7 @@ final class BrushStroke {
     }
 
     var isAirbrush: Bool { engine.kind == .airbrush }
+    var usedForeground: Pigment? { !eraser && !isMask && !before.isEmpty ? settings.pigment : nil }
 
     func tickAirbrush(at time: TimeInterval) {
         guard isAirbrush, let lastAirTime, time > lastAirTime else { return }

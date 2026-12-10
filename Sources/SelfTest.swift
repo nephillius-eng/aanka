@@ -931,3 +931,54 @@ func runLetteringChecks() throws {
     try check(reopened.layers.first?.lettering == text && reopened.layers.first?.offset == layer.offset,
               "Native round-trip preserves editable runs and placement")
 }
+
+func runColorToolChecks() throws {
+    func check(_ value: @autoclosure () -> Bool,_ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    for color in [0x102030,0xFFFFFF,0x000000,0x010203,0x72FF50,0xFF4100,0xFD10EC,0xFF0000] {
+        let pigment = Pigment(UInt32(color))
+        let hsv = StudioColor(pigment,retainedHue:0.63)
+        try check(hsv.pigment == pigment &&
+            StudioColor.hsl(hue:hsv.hue,saturation:hsv.hslSaturation,lightness:hsv.lightness).pigment == pigment,
+            "RGB, HSV and HSL preserve color across round trips")
+    }
+    try check(StudioColor.parseHex(" #a1b2c3 ") == Pigment(0xA1B2C3) &&
+              StudioColor.parseHex("0xabcd") == nil &&
+              StudioColor(Pigment(0x808080),retainedHue:0.68).hue == 0.68 &&
+              StudioColor.ringHue(x:0,y:1) == 0.25 &&
+              StudioColor.ringHue(x:0,y:-1) == 0.75, "Hex input, gray hue retention and wheel winding")
+    let old = (0..<16).map { Pigment(UInt32($0)) }
+    let repeated = ColorBook.inserting(Pigment(9),into:old)
+    let fresh = ColorBook.inserting(Pigment(255),into:old)
+    try check(repeated.count==16 && repeated.first==Pigment(9) && repeated.filter({ $0==Pigment(9) }).count==1 &&
+              fresh.count==16 && fresh.last==Pigment(14), "Color history is unique, recent-first and bounded")
+
+    let painting = Painting()
+    let base = PaintLayer("Base"), top = PaintLayer("Current")
+    top.offset = CGPoint(x:3,y:1)
+    painting.reset(width:128,height:72,layers:[base,top],url:nil,clean:true,depth:16)
+    func pixel(_ layer: PaintLayer,_ x: Int,_ y: Int,_ color: SIMD4<UInt16>) {
+        let address = tileAddress(x,y)
+        var tile = layer.tiles[address.key] ?? Tile(depth:16)
+        tile.put(color,at:address.index)
+        layer.tiles[address.key] = tile
+    }
+    pixel(top,60,36,SIMD4(65535,0,0,65535))
+    pixel(top,61,36,SIMD4(0,0,65535,65535))
+    pixel(base,65,37,SIMD4(0,65535,0,65535))
+    let point = CGPoint(x:63.5,y:37.5)
+    try check(painting.sample(at:point,source:top) == Pigment(0xFF0000), "The eyedropper respects layer offsets")
+    try check(painting.sample(at:point,radius:1,source:top) == Pigment(0x800080),
+              "Current-layer area sampling averages painted pixels across tiles and ignores transparent pixels")
+    try check(painting.sample(at:CGPoint(x:65.5,y:37.5),source:top) == nil &&
+              painting.sample(at:CGPoint(x:65.5,y:37.5)) == Pigment(0x00FF00),
+              "Current-layer sampling stays separate from the composite")
+
+    var profile = BrushProfile.standard(.bristle)
+    profile.quickSettings = BrushQuickSettings(diameter:84,opacity:0.42,smoothing:0.17)
+    let payload = try JSONEncoder().encode(profile)
+    let decoded = try JSONDecoder().decode(BrushProfile.self,from:payload)
+    try check(decoded == profile && decoded.quickSettings?.valid == true,
+              "Brush quick settings persist with the engine profile")
+}

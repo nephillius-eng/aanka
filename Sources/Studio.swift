@@ -18,15 +18,9 @@ struct Studio: View {
     @State private var collapsed: Set<UUID> = []
     @State private var search = ""
     @State private var navigatorImage: CGImage?
-    @State private var hex = "292421"
     @State private var renaming: PaintLayer?
     @State private var name = ""
     @State private var opacityStart: Double?
-
-    private let palette: [UInt32] = [
-        0x292421, 0x67616A, 0xB0A3AA, 0xEBDBCF, 0xFFFFFF, 0xF68971, 0xB34E59,
-        0xE7AD53, 0x868D57, 0x60A294, 0x537DAB, 0x8E73B6, 0xD48FAC, 0x633F39
-    ]
 
     var body: some View {
         Group {
@@ -95,7 +89,6 @@ struct Studio: View {
         .foregroundStyle(primaryInk)
         .preferredColorScheme(.dark)
         .tint(accent)
-        .onChange(of: workspace.pigment) { new in hex = new.hex }
         .alert("Rename layer", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Layer name", text: $name)
             Button("Cancel", role: .cancel) { renaming = nil }
@@ -160,6 +153,17 @@ struct Studio: View {
                 if workspace.quickMask {
                     Button("Exit Quick Mask") { workspace.canvas?.toggleQuickMask() }
                 } else if painting.paintingMask { Text("Layer Mask").foregroundStyle(accent) }
+            } else if workspace.tool == .picker {
+                Picker("Sample",selection:$workspace.pickFromLayer) {
+                    Text("All Visible Layers").tag(false)
+                    Text("Current Layer").tag(true)
+                }.fixedSize()
+                Picker("Area",selection:$workspace.pickRadius) {
+                    Text("Point").tag(0)
+                    Text("3 × 3").tag(1)
+                    Text("5 × 5").tag(2)
+                    Text("11 × 11").tag(5)
+                }.fixedSize()
             } else if workspace.tool == .text {
                 Text("Click the canvas to add or edit text").foregroundStyle(secondaryInk)
                 Button("Edit Selected Text") { actions.editActiveText() }
@@ -495,7 +499,7 @@ struct Studio: View {
     @ViewBuilder private func panel(_ active: StudioPanel) -> some View {
         switch active {
         case .brushes: brushPanel
-        case .color: colorPanel
+        case .color: StudioColorPanel(workspace:workspace)
         case .layers: layersPanel.disabled(workspace.transformActive)
         case .navigator: navigatorPanel
         case .history: historyPanel
@@ -565,42 +569,6 @@ struct Studio: View {
             .overlay(alignment:.leading) { Rectangle().fill(active ? accent : .clear).frame(width:2) }
             .contentShape(Rectangle())
         }.buttonStyle(.plain).help(title)
-    }
-
-    private var colorPanel: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            panelTitle("Color", icon: "circle.lefthalf.filled")
-            HStack(spacing: 8) {
-                ColorPicker("Foreground color", selection: Binding(get: { Color(nsColor: workspace.pigment.color) },
-                    set: { value in
-                        if let converted = NSColor(value).usingColorSpace(.sRGB) {
-                            let red = UInt32((min(1, max(0, converted.redComponent)) * 255).rounded())
-                            let green = UInt32((min(1, max(0, converted.greenComponent)) * 255).rounded())
-                            let blue = UInt32((min(1, max(0, converted.blueComponent)) * 255).rounded())
-                            workspace.pigment = Pigment(red << 16 | green << 8 | blue)
-                        }
-                    }), supportsOpacity: false).labelsHidden()
-                HStack(spacing: 5) {
-                    Text("#").foregroundStyle(secondaryInk)
-                    TextField("Hex color", text: $hex).textFieldStyle(.plain).onSubmit(commitHex)
-                }.font(.system(size: 12, design: .monospaced))
-                    .padding(.horizontal, 9).frame(height: 27)
-                    .background(raised, in: RoundedRectangle(cornerRadius: 5))
-            }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
-                ForEach(palette, id: \.self) { value in
-                    let pigment = Pigment(value)
-                    Button {
-                        workspace.pigment = pigment
-                        focusCanvas()
-                    } label: {
-                        RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: pigment.color)).frame(height: 22)
-                            .overlay(RoundedRectangle(cornerRadius: 5)
-                                .strokeBorder(workspace.pigment == pigment ? accent : .white.opacity(0.16), lineWidth: workspace.pigment == pigment ? 2 : 1))
-                    }.buttonStyle(.plain).help("#\(pigment.hex)").accessibilityLabel("Color #\(pigment.hex)")
-                }
-            }
-        }.padding(.horizontal, 15).padding(.vertical, 10)
     }
 
     private var layersPanel: some View {
@@ -843,12 +811,7 @@ struct Studio: View {
     private func rename(_ layer: PaintLayer) { name = layer.name; renaming = layer }
     private func focusCanvas() { workspace.canvas?.window?.makeFirstResponder(workspace.canvas); workspace.canvas?.updateCursor() }
 
-    private func commitHex() {
-        let value = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
-        if value.count == 6, let number = UInt32(value, radix: 16) { workspace.pigment = Pigment(number) }
-        hex = workspace.pigment.hex
-        focusCanvas()
-    }
+
 }
 
 private struct CompactButton: ButtonStyle {
