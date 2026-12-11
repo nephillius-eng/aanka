@@ -55,6 +55,12 @@ private struct StoredLayer: Codable {
     var offset: CGPoint?
     var label: LayerLabel?
     var clipped: Bool?
+    var alphaLocked: Bool?
+    var draftLayer: Bool?
+    var referenceLayer: Bool?
+    var vectorMask: [VectorPath]?
+    var rulerScope: LayerRulerScope?
+    var rulerInsideMask: Bool?
     var mask: [StoredTile]?
     var maskEnabled: Bool?
     var maskLinked: Bool?
@@ -69,6 +75,8 @@ private struct StoredLayer: Codable {
         blend = layer.blend; tiles = layer.tiles.map(StoredTile.init)
         id = layer.id; parent = layer.parent; kind = layer.kind; offset = layer.offset
         label = layer.label; clipped = layer.clipped
+        alphaLocked = layer.alphaLocked; draftLayer = layer.draftLayer; referenceLayer = layer.referenceLayer
+        vectorMask = layer.vectorMask; rulerScope = layer.rulerScope; rulerInsideMask = layer.rulerInsideMask
         mask = layer.mask?.map(StoredTile.init); maskEnabled = layer.maskEnabled
         maskDefault = layer.maskDefault; maskLinked = layer.maskLinked; paths = layer.paths
         lettering = layer.lettering
@@ -85,6 +93,9 @@ private struct StoredLayer: Codable {
         layer.parent = parent; layer.offset = point; layer.label = label ?? .none
         layer.clipped = clipped ?? false; layer.maskEnabled = maskEnabled ?? true; layer.maskDefault = maskDefault ?? 65535
         layer.maskLinked = maskLinked ?? true
+        layer.alphaLocked = alphaLocked ?? false; layer.draftLayer = draftLayer ?? false
+        layer.referenceLayer = referenceLayer ?? false; layer.vectorMask = vectorMask
+        layer.rulerScope = rulerScope; layer.rulerInsideMask = rulerInsideMask ?? false
         layer.paths = paths ?? []
         guard lettering?.valid != false, lettering == nil || layer.kind == .text else { throw DrawingFileError.invalid }
         layer.lettering = lettering
@@ -93,8 +104,9 @@ private struct StoredLayer: Codable {
                   rect.width <= 8192, rect.height <= 8192 else { throw DrawingFileError.invalid }
         }
         layer.pixelFrame = pixelFrame; layer.maskFrame = maskFrame
-        guard layer.paths.count <= 20000,
-              layer.paths.allSatisfy({ $0.nodes.count <= 20000 && (0...8192).contains($0.width) &&
+        let allPaths = layer.paths + (layer.vectorMask ?? [])
+        guard allPaths.count <= 20000, (layer.vectorMask ?? []).allSatisfy({ $0.closed }),
+              allPaths.allSatisfy({ $0.nodes.count <= 20000 && (0...8192).contains($0.width) &&
                   $0.nodes.allSatisfy { node in
                       [node.point, node.incoming, node.outgoing].compactMap { $0 }
                           .allSatisfy { abs($0.x) <= 131072 && abs($0.y) <= 131072 }
@@ -222,7 +234,7 @@ enum DrawingFiles {
     }
 
     static func png(_ painting: Painting, to url: URL, white: Bool = false) throws {
-        guard let image = painting.flattenedImage(white: white),
+        guard let image = painting.flattenedImage(white: white,exporting:true),
               let output = CFDataCreateMutable(nil, 0),
               let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil)
         else { throw DrawingFileError.image }

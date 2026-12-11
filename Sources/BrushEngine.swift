@@ -69,6 +69,23 @@ enum StabilizerKind: String, CaseIterable, Codable, Identifiable {
     var id: Self { self }
 }
 
+enum StabilizerSpeed: String, CaseIterable, Codable, Identifiable {
+    case fixed = "Fixed"
+    case steady = "Steady Slow Strokes"
+    case responsive = "Reduce Lag at Speed"
+    var id: Self { self }
+
+    func strength(_ base: Double, speed: Double) -> Double {
+        guard base > 0 else { return 0 }
+        let pace = brushUnit(speed/700)
+        switch self {
+        case .fixed: return base
+        case .steady: return base+(1-base)*0.38*(1-pace)
+        case .responsive: return base*(1-0.78*pace)
+        }
+    }
+}
+
 enum BrushInput: String, CaseIterable, Codable, Identifiable {
     case off = "Off", pressure = "Pressure", tilt = "Tilt", velocity = "Velocity", direction = "Direction", random = "Random"
     var id: Self { self }
@@ -87,10 +104,61 @@ enum DynamicTarget: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+struct CurvePoint: Codable, Equatable, Identifiable {
+    var x: Double
+    var y: Double
+    var id: Double { x }
+}
+
+enum CurvePreset: String, CaseIterable, Identifiable {
+    case linear = "Linear", soft = "Soft", firm = "Firm", smooth = "S-Curve", inverse = "Inverse"
+    var id: Self { self }
+    var curve: TransferCurve {
+        let values: [Double]
+        switch self {
+        case .linear: values = [0,0.25,0.5,0.75,1]
+        case .soft: values = [0,0.5,0.71,0.87,1]
+        case .firm: values = [0,0.06,0.25,0.56,1]
+        case .smooth: values = [0,0.13,0.5,0.87,1]
+        case .inverse: values = [1,0.75,0.5,0.25,0]
+        }
+        return TransferCurve(values:values)
+    }
+}
+
 struct TransferCurve: Codable, Equatable {
     var values: [Double] = [0, 0.25, 0.5, 0.75, 1]
+    var customPoints: [CurvePoint]?
+
+    var points: [CurvePoint] {
+        if let customPoints, (2...16).contains(customPoints.count),
+           customPoints.first?.x == 0, customPoints.last?.x == 1,
+           zip(customPoints,customPoints.dropFirst()).allSatisfy({ $0.x < $1.x }) { return customPoints }
+        let heights = values.count == 5 ? values : [0,0.25,0.5,0.75,1]
+        return heights.enumerated().map { CurvePoint(x:Double($0.offset)/4,y:brushUnit($0.element)) }
+    }
 
     func value(_ input: Double) -> Double {
+        if customPoints != nil {
+            let points = points
+            let x = brushUnit(input)
+            let right = points.dropFirst().firstIndex { $0.x >= x } ?? points.count-1
+            let left = right-1
+            let a = points[left], b = points[right]
+            let width = b.x-a.x
+            let t = (x-a.x)/width
+            let slope = (b.y-a.y)/width
+            func tangent(_ before: Double,_ after: Double) -> Double {
+                guard before*after > 0 else { return 0 }
+                return 2*before*after/(before+after)
+            }
+            let p = points[max(0,left-1)], q = points[min(points.count-1,right+1)]
+            let startSlope = left == 0 ? slope : tangent((a.y-p.y)/(a.x-p.x),slope)
+            let endSlope = right == points.count-1 ? slope : tangent(slope,(q.y-b.y)/(q.x-b.x))
+            let t2 = t*t, t3 = t2*t
+            let value = (2*t3-3*t2+1)*a.y+(t3-2*t2+t)*width*startSlope+(-2*t3+3*t2)*b.y+(t3-t2)*width*endSlope
+            return min(max(a.y,b.y),max(min(a.y,b.y),value))
+        }
         guard values.count == 5 else { return brushUnit(input) }
         let x = brushUnit(input) * 4
         let section = min(3, Int(x))
@@ -195,6 +263,10 @@ struct BrushProfile: Codable, Equatable {
     var engine: StrokeEngine = .pixel
     var stabilizer: StabilizerKind = .exponential
     var pressureSmoothing: Double = 0.24
+    var stabilizerSpeed: StabilizerSpeed?
+    var postCorrection: Double?
+    var preserveCorners: Bool?
+    var catchUpOnRelease: Bool?
     var dynamics: [DynamicTarget: DynamicControl] = [:]
     var flow: Double = 1
     var amount: Double = 1
@@ -216,6 +288,12 @@ struct BrushProfile: Codable, Equatable {
     var grainStrength: Double = 0.45
     var grainScale: Double = 1
     var grainMode: AlphaCombine?
+    var grainImage: GrainImage?
+    var grainInverted: Bool?
+    var grainAngle: Double?
+    var grainContrast: Double?
+    var grainBrightness: Double?
+    var hasGrain: Bool { grain != .none || grainImage?.valid == true }
     var dual: DualTip = .none
     var dualMode: AlphaCombine = .multiply
     var dualSize: Double = 0.58
@@ -334,8 +412,9 @@ struct StrokeFilter {
     }
 
     mutating func update(_ raw: PenSample, final: Bool, kind: StabilizerKind, strength: Double,
-                         pressureStrength: Double, diameter: Double) -> PenSample {
-        let strength = brushUnit(strength)
+                         pressureStrength: Double, diameter: Double, speedMode: StabilizerSpeed = .fixed,
+                         preserveCorners: Bool = false) -> PenSample {
+        let incoming = CGVector(dx:last.point.x-rawLast.point.x,dy:last.point.y-rawLast.point.y)
         let dx = raw.point.x - rawLast.point.x, dy = raw.point.y - rawLast.point.y
         let elapsed = raw.time - rawLast.time
         if elapsed > 0 && elapsed.isFinite {
@@ -343,6 +422,14 @@ struct StrokeFilter {
             speed += (latest - speed) * 0.32
         }
         rawLast = raw
+        var strength = speedMode.strength(brushUnit(strength),speed:speed)
+        if preserveCorners {
+            let ax = -incoming.dx, ay = -incoming.dy
+            let reach = hypot(ax,ay)*hypot(dx,dy)
+            if reach > 3 && (ax*dx+ay*dy)/reach < 0.15 { strength *= 0.22 }
+        }
+        // Use elapsed time so that the smoothing does not depend on the tablet's report rate.
+        let dt = elapsed > 0 && elapsed.isFinite ? max(1.0/300,min(1.0/24,elapsed)) : 1.0/120
         var output = raw
         if final || strength == 0 || kind == .none {
             velocity = .zero
@@ -351,7 +438,8 @@ struct StrokeFilter {
             switch kind {
             case .none: break
             case .exponential:
-                let alpha = 1 - strength * 0.78
+                let response = 0.002 + strength*strength*0.105
+                let alpha = 1-exp(-dt/response)
                 output.point = CGPoint(x:last.point.x+x*alpha, y:last.point.y+y*alpha)
             case .string:
                 let leash = max(0.5, diameter * strength * 1.35)
@@ -376,7 +464,7 @@ struct StrokeFilter {
                 output.point = CGPoint(x:last.point.x+velocity.dx,y:last.point.y+velocity.dy)
             }
         }
-        let pressureAlpha = final ? 1 : 1-brushUnit(pressureStrength)*0.85
+        let pressureAlpha = final ? 1 : 1-pow(brushUnit(pressureStrength)*0.85,dt*120)
         output.pressure = last.pressure + (raw.pressure-last.pressure)*pressureAlpha
         last = output
         return output
@@ -439,6 +527,8 @@ struct DabFootprint {
     let stamp: ImportedBrush?
     let sequence: UInt64
     var spread = 1.0
+    var grainCosine = 1.0
+    var grainSine = 0.0
     let connections: [CGPoint]
     let particles: [(CGPoint, Double)]
     let bristles: [(CGPoint, Double)]
@@ -478,15 +568,30 @@ struct DabFootprint {
 
     func texture(_ point: CGPoint) -> Double {
         let scale = max(0.15,min(12,profile.grainScale))
-        let x = point.x/scale, y = point.y/scale
-        let seed = UInt64(bitPattern: Int64(Int(x.rounded(.down))) &* 73856093 ^ Int64(Int(y.rounded(.down))) &* 19349663)
-        switch profile.grain {
-        case .none: return 1
-        case .paper: return 0.32 + brushNoise(seed)*0.68
-        case .canvas:
-            return 0.36 + 0.64*(0.5+0.5*cos(x * .pi/2))*(0.52+0.48*cos(y * .pi/2))
-        case .stipple: return brushNoise(seed) > 0.52 ? 1 : 0.12
+        let x = (point.x*grainCosine+point.y*grainSine)/scale
+        let y = (point.y*grainCosine-point.x*grainSine)/scale
+        let grain: Double
+        if let image = profile.grainImage, image.valid {
+            grain = image.sample(x:x,y:y)
+        } else {
+            switch profile.grain {
+            case .none: return 1
+            case .paper:
+                let fibers = paperNoise(x*0.78,y*0.32), tooth = paperNoise(x*0.31,y*0.31)
+                grain = brushUnit(0.20+0.49*tooth+0.22*fibers+0.13*paperNoise(x,y))
+            case .canvas:
+                let drift = 0.55*paperNoise(x*0.09,y*0.09)
+                let warp = pow(abs(sin((x+drift)*0.78)),2)
+                let weft = pow(abs(sin((y+drift)*0.78)),2)
+                grain = brushUnit(0.26+0.52*max(warp,weft)+0.18*paperNoise(x*0.5,y*0.5))
+            case .stipple:
+                grain = 0.17+0.83*brushUnit((paperNoise(x*0.8,y*0.8)-0.22)*2)
+            }
         }
+        let contrast = 1+min(1,max(-1,profile.grainContrast ?? 0))
+        let brightness = min(1,max(-1,profile.grainBrightness ?? 0))
+        let adjusted = brushUnit((grain-0.5)*contrast+0.5+brightness)
+        return profile.grainInverted == true ? 1-adjusted : adjusted
     }
 
     func secondary(_ point: CGPoint) -> Double {

@@ -12,6 +12,7 @@ struct ImportedBrush: Identifiable, Codable {
     var flipY: Bool?
     var design: BrushProfile?
     var presetOpacity: Double?
+    var usesProceduralTip: Bool?
     let width: Int
     let height: Int
     var samples: [UInt16]

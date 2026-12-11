@@ -1043,7 +1043,7 @@ func runDesktopWorkflowChecks() throws {
     for format in PaletteFormat.allCases {
         let decoded = try format.decode(format.encode(palette),filename:"Tests")
         try check(decoded.palette.name == palette.name && decoded.palette.swatches == swatches &&
-                  decoded.omitted == 0, "Named swatches survive \\(format.title) exchange")
+                  decoded.omitted == 0, "Named swatches survive \(format.title) exchange")
     }
 }
 
@@ -1316,4 +1316,137 @@ func runBrushSpacingAndDensityChecks() throws {
     let widePickup = smudge(preserveAlpha:false,mode:.dull,pickup:1.4)
     try check((42...66).contains { alpha(narrowPickup,$0,28) != alpha(widePickup,$0,28) },
               "Pickup radius changes the sampled area in Dulling mode")
+}
+
+func runStudioCorrectionChecks() throws {
+    func check(_ result: Bool,_ message: String) throws {
+        if !result { throw TestFailure(description:message) }
+    }
+    let start = PenSample(point:.zero,pressure:0.2,time:1)
+    func filtered(rate: Double,mode: StabilizerSpeed,speed: Double) -> Double {
+        var filter = StrokeFilter(start:start)
+        let count = Int(rate*0.25)
+        for n in 1...count {
+            let time = Double(n)/rate
+            _ = filter.update(PenSample(point:CGPoint(x:time*speed,y:0),pressure:0.8,time:1+time),
+                final:false,kind:.exponential,strength:0.9,pressureStrength:0.5,diameter:20,speedMode:mode)
+        }
+        return filter.last.point.x
+    }
+    let coarse = filtered(rate:60,mode:.fixed,speed:180)
+    let frequent = filtered(rate:240,mode:.fixed,speed:180)
+    try check(abs(coarse-frequent)<1.3 && frequent<40,"Stabilization follows elapsed time across input rates")
+    try check(filtered(rate:120,mode:.responsive,speed:850)>filtered(rate:120,mode:.fixed,speed:850)+30,
+              "Speed-aware stabilization reduces lag on fast strokes")
+    try check(filtered(rate:120,mode:.steady,speed:40)<filtered(rate:120,mode:.fixed,speed:40),
+              "Slow-stroke correction increases filtering on slow gestures")
+
+    let curve = TransferCurve(customPoints:[CurvePoint(x:0,y:0),CurvePoint(x:0.21,y:0.7),CurvePoint(x:1,y:1)])
+    let curveRoundtrip = try JSONDecoder().decode(TransferCurve.self,from:JSONEncoder().encode(curve))
+    try check(abs(curve.value(0.21)-0.7)<0.000001 && curveRoundtrip == curve &&
+              CurvePreset.soft.curve.value(0.5)>CurvePreset.firm.curve.value(0.5),
+              "Dynamics retain movable control points and respond to built-in curve presets")
+
+    let grain = GrainImage(width:2,height:2,pixels:Data([0,255,0,255]))
+    try check(abs(grain.sample(x:0.5,y:-0.5)-0.5)<0.00001 && grain.sample(x:2,y:3)==0,
+              "Imported textures wrap and interpolate at fractional coordinates")
+
+    func corrected(_ amount: Double) -> [TileKey:Tile] {
+        let painting = Painting(), layer = PaintLayer("Stroke")
+        painting.reset(width:120,height:80,layers:[layer],url:nil,clean:true)
+        var profile = BrushProfile()
+        profile.postCorrection = amount
+        profile.basicPressure = false
+        let start = PenSample(point:CGPoint(x:8,y:36),pressure:1)
+        let stroke = BrushStroke(painting:painting,layer:layer,settings:BrushSettings(
+            tip:.ink,pigment:Pigment(0),diameter:4,opacity:1,smoothing:0,erasing:false,profile:profile),start:start)
+        for x in stride(from:10,through:108,by:2) {
+            stroke.advance(to:PenSample(point:CGPoint(x:x,y:x.isMultiple(of:4) ? 33 : 39),pressure:1))
+        }
+        stroke.finish()
+        let result = layer.tiles
+        painting.undo()
+        precondition(layer.tiles.isEmpty)
+        return result
+    }
+    let original = corrected(0), smoothed = corrected(1)
+    try check(original.keys.contains(where:{ original[$0]?.bytes != smoothed[$0]?.bytes }),
+              "Post correction changes the finished raster stroke and folds into one undo step")
+
+    let drawing = Painting(), reference = PaintLayer("Boundary"), draft = PaintLayer("Draft")
+    let ink = PaintLayer("Ink"), vector = PaintLayer("Path",kind:.vector)
+    drawing.reset(width:64,height:64,layers:[reference,draft,ink,vector],url:nil,clean:true,depth:16)
+    reference.referenceLayer = true
+    draft.draftLayer = true
+    drawing.select(reference)
+    let black = Pigment(0x000000), red = Pigment(0xDD4444), blue = Pigment(0x1246A0)
+    drawing.paintFigure(.line,from:CGPoint(x:30.5,y:0),to:CGPoint(x:30.5,y:64),
+                        weight:3,filled:false,color:black,opacity:1)
+    drawing.select(draft)
+    drawing.paintFigure(.rectangle,from:CGPoint(x:2,y:2),to:CGPoint(x:23,y:23),
+                        weight:1,filled:true,color:red,opacity:1)
+    drawing.select(ink)
+    let region = drawing.selectionFromColor(at:CGPoint(x:7,y:7),tolerance:0,contiguous:true,merged:false,references:true)
+    try check(region?.coverage(28,28) == 255 && region?.coverage(35,28) == 0,
+              "Reference-only fill uses the linework and ignores non-reference paint")
+    let draftPoint = tileAddress(7,7)
+    try check((drawing.renderedTile(draftPoint.key)?.channel(draftPoint.index+3) ?? 0)>0 &&
+              (TileCompositor(painting:drawing,key:draftPoint.key,exporting:true).render()?.channel(draftPoint.index+3) ?? 0)==0,
+              "Draft layers remain on the canvas and are omitted from the exported composite")
+
+    drawing.paintFigure(.rectangle,from:CGPoint(x:7,y:7),to:CGPoint(x:27,y:27),
+                        weight:1,filled:true,color:red,opacity:0.5)
+    ink.alphaLocked = true
+    let outside = tileAddress(39,39)
+    drawing.paintGradient(.linear,from:CGPoint(x:8,y:8),to:CGPoint(x:55,y:40),foreground:blue,background:nil,opacity:1)
+    let stroke = BrushStroke(painting:drawing,layer:ink,settings:BrushSettings(
+        tip:.ink,pigment:blue,diameter:36,opacity:1,smoothing:0,erasing:false,profile:BrushProfile()),
+        start:PenSample(point:CGPoint(x:10,y:10),pressure:1))
+    stroke.finish()
+    try check(ink.tiles[draftPoint.key]?.channel(draftPoint.index+3)==32768 &&
+              (ink.tiles[outside.key]?.channel(outside.index+3) ?? 0)==0,
+              "Alpha lock preserves partial alpha and blocks drawing into transparent pixels")
+
+    vector.paths = [VectorPath(nodes:[CGPoint(x:9,y:9),CGPoint(x:20,y:9),CGPoint(x:20,y:20),CGPoint(x:9,y:20)]
+        .map { VectorNode(point:$0) },closed:true)]
+    vector.visible = false
+    drawing.setVectorMask(ink,from:vector)
+    let inside = tileAddress(15,15)
+    let vectorCoverage = TileCompositor(painting:drawing,key:inside.key).vectorCoverage(ink,origin:.zero)
+    try check(vectorCoverage?[inside.index/4]==255 && vectorCoverage?[draftPoint.index/4]==0,
+              "Closed paths become an independent vector mask")
+    let exportedMask = drawing.rasterizedVectorMask(ink)
+    try check(exportedMask?[inside.key]?.channel(inside.index+3)==65535,
+              "PSD fallback preserves coverage as an alpha mask")
+    drawing.setRulerScope(.layer,on:ink)
+    ink.rulerInsideMask = true
+    try check(drawing.allowsRuler(on:ink,near:CGPoint(x:15,y:15)) &&
+              !drawing.allowsRuler(on:ink,near:CGPoint(x:4,y:4)) && !drawing.allowsRuler(on:reference),
+              "Layer ruler scope and mask gating control snapping")
+    let reopened = try DrawingFiles.contents(from:DrawingFiles.payload(for:drawing))
+    try check(reopened.layers[0].referenceLayer && reopened.layers[1].draftLayer &&
+              reopened.layers[2].alphaLocked && reopened.layers[2].vectorMask?.count==1 &&
+              reopened.layers[2].rulerScope == .layer && reopened.layers[2].rulerInsideMask,
+              "Native documents preserve layer, mask and ruler options")
+}
+
+func runSUTChecks(fixtures: URL) throws {
+    let expectations = [
+        (name:"details",tipWidth:1,grainWidth:0,dual:DualTip.round,knots:2),
+        (name:"lineart",tipWidth:763,grainWidth:0,dual:DualTip.none,knots:3),
+        (name:"sketches",tipWidth:763,grainWidth:502,dual:DualTip.none,knots:3)
+    ]
+    for expected in expectations {
+        let result = try SUTReader.load(fixtures.appendingPathComponent(expected.name+".sut"))
+        guard result.brushes.count == 1,let brush = result.brushes.first,let design = brush.design,
+              brush.width == expected.tipWidth,(design.grainImage?.width ?? 0) == expected.grainWidth,
+              design.dual == expected.dual,design.control(.size).curve.points.count == expected.knots,
+              !result.warnings.contains(where:{ $0.contains("embedded preview") }) else {
+            throw TestFailure(description:"SUT material or dynamics regression in \(expected.name)")
+        }
+        let sample = BrushSampleRequest(id:brush.name,tip:.ink,design:design,stamp:brush,
+            size:brush.diameter,opacity:brush.presetOpacity ?? 1,smoothing:0.24,pigment:Pigment(0x36291B),detailed:true)
+        guard BrushSampleRenderer.render(sample) != nil else { throw TestFailure(description:"SUT brush preview did not render") }
+        print("SUT \(brush.name): tip \(brush.width)×\(brush.height), grain \(expected.grainWidth), \(expected.knots) curve points")
+    }
 }

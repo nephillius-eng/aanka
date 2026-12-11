@@ -69,7 +69,7 @@ final class Workspace: ObservableObject {
     @Published var selectionHeight = 200
     @Published var showTabletInput = false
     @Published var fillTolerance = 0.10
-    @Published var fillMerged = true
+    @Published var fillSource = FillSource.visible
     @Published var fillContiguous = true
     @Published var gradientKind = GradientKind.linear
     @Published var gradientTransparent = false
@@ -614,9 +614,10 @@ final class DrawingView: NSView {
                 drawLine(vertical: guideDrag.vertical, position: guideDrag.position, context: context, color: .systemCyan, page: page)
             }
         }
-        if workspace.showAssistants { drawPerspective(in:context) }
-        if workspace.showSymmetry { drawSymmetry(in:context) }
-        if workspace.showGeometricRuler { drawGeometricRuler(in:context) }
+        let visibleRuler = painting.allowsRuler()
+        if workspace.showAssistants && (visibleRuler || workspace.editPerspective) { drawPerspective(in:context) }
+        if workspace.showSymmetry && (visibleRuler || workspace.editSymmetry) { drawSymmetry(in:context) }
+        if workspace.showGeometricRuler && (visibleRuler || workspace.editGeometricRuler) { drawGeometricRuler(in:context) }
         if let smartX { drawLine(vertical: true, position: smartX, context: context, color: .magenta, page: page) }
         if let smartY { drawLine(vertical: false, position: smartY, context: context, color: .magenta, page: page) }
         if workspace.tool == .pen || workspace.tool == .nodes { drawVectorTool(in: context) }
@@ -863,7 +864,8 @@ final class DrawingView: NSView {
             let document = documentPoint(point)
             if workspace.tool == .fill {
                 if let region = painting.selectionFromColor(at:document,tolerance:workspace.fillTolerance,
-                    contiguous:workspace.fillContiguous,merged:workspace.fillMerged) {
+                    contiguous:workspace.fillContiguous,merged:workspace.fillSource == .visible,
+                    references:workspace.fillSource == .reference) {
                     painting.fill(region,color:workspace.pigment,opacity:workspace.paintToolOpacity)
                     workspace.rememberColor(workspace.pigment)
                 }
@@ -887,7 +889,8 @@ final class DrawingView: NSView {
             stamp:erasing ? nil : workspace.imported,
             profile:erasing ? workspace.eraserProfile : workspace.activeBrushProfile)
         var first = contact?.sample ?? mouseSample(event, at:point)
-        if workspace.snapAssistants && workspace.assistantStrength > 0 {
+        let canSnapRuler = painting.allowsRuler(on:layer,near:first.point)
+        if canSnapRuler && workspace.snapAssistants && workspace.assistantStrength > 0 {
             if workspace.useGeometricRuler, let ruler = painting.geometricRuler {
                 geometricStroke = GeometricStroke(ruler:ruler,start:first.point,threshold:5 / zoom,
                                                   strength:workspace.assistantStrength)
@@ -898,7 +901,7 @@ final class DrawingView: NSView {
                                                       strength:workspace.assistantStrength)
             }
         }
-        let symmetry = workspace.snapAssistants && workspace.snapSymmetry ? painting.symmetry : nil
+        let symmetry = canSnapRuler && workspace.snapAssistants && workspace.snapSymmetry ? painting.symmetry : nil
         stroke = BrushStroke(painting:painting, layer:layer, settings:settings, start:first, symmetry:symmetry)
         if stroke?.usesMediaTimer == true {
             airbrushTimer?.invalidate()
@@ -1556,6 +1559,10 @@ final class DrawingView: NSView {
     }
 
     private func advanceStroke(_ sample: PenSample, final: Bool = false) {
+        if painting.rulerOwner?.rulerInsideMask == true && !painting.allowsRuler(near:sample.point) {
+            stroke?.advance(to:sample,final:final)
+            return
+        }
         if geometricStroke != nil {
             let known = geometricStroke?.constraint != nil
             if let projected = geometricStroke?.project(sample,final:final) { stroke?.advance(to:projected,final:final) }

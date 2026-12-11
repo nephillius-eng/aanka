@@ -130,6 +130,7 @@ extension Painting {
             additional.removeAll()
         }
         paintingMask = selected == layer.id && mask && layer.mask != nil
+        if rulerOwner != nil { redrawOverlay() }
     }
 
     private func editTree(_ name: String, _ edit: () -> Void) {

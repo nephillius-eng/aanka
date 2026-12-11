@@ -15,7 +15,7 @@ enum StudioCommand: String, CaseIterable, Identifiable, Codable {
         case .save: "Save"
         case .saveAs: "Save As"
         case .importImage: "Import Image as Layer"
-        case .importBrush: "Import Photoshop Brushes"
+        case .importBrush: "Import Brushes"
         case .exportPNG: "Export PNG"
         case .exportPSD: "Export Photoshop PSD"
         case .exportSVG: "Export SVG Paths"

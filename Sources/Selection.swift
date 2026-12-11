@@ -259,19 +259,24 @@ extension Painting {
                redo: { [weak self] in self?.selectionChannels = updated })
     }
 
-    func selectionFromColor(at point: CGPoint, tolerance: Double, contiguous: Bool, merged: Bool) -> SelectionMask? {
+    func selectionFromColor(at point: CGPoint, tolerance: Double, contiguous: Bool, merged: Bool, references: Bool = false) -> SelectionMask? {
         let x = Int(floor(point.x)), y = Int(floor(point.y))
         guard x >= 0, y >= 0, x < width, y < height else { return nil }
         let layer = activeLayer
+        let chosen = references ? referenceCompositeIDs : nil
+        if chosen?.isEmpty == true { return nil }
+        let composite = merged || references
         let origin = layer.map(absoluteOffset) ?? .zero
         var cached: [TileKey: Tile] = [:]
         var blank: Set<TileKey> = []
         func sample(_ x: Int, _ y: Int) -> SIMD4<Int32> {
-            let address = tileAddress(merged ? x : x - Int(origin.x.rounded()),
-                                      merged ? y : y - Int(origin.y.rounded()))
+            let address = tileAddress(composite ? x : x - Int(origin.x.rounded()),
+                                      composite ? y : y - Int(origin.y.rounded()))
             if blank.contains(address.key) { return .zero }
             if cached[address.key] == nil {
-                cached[address.key] = merged ? renderedTile(address.key) : layer?.tiles[address.key]
+                if let chosen {
+                    cached[address.key] = TileCompositor(painting:self,key:address.key,referenceLayers:chosen).render()
+                } else { cached[address.key] = composite ? renderedTile(address.key) : layer?.tiles[address.key] }
             }
             guard let tile = cached[address.key] else { blank.insert(address.key); return .zero }
             return SIMD4(Int32(tile.channel(address.index)), Int32(tile.channel(address.index + 1)),
@@ -323,7 +328,7 @@ extension Painting {
     }
 
     func deleteSelectedPixels() {
-        guard let selection, let layer = activeLayer, editable(layer), layer.kind == .raster,
+        guard let selection, let layer = activeLayer, editable(layer), !layer.alphaLocked,layer.kind == .raster,
               let region = selection.bounds else { return }
         let origin = absoluteOffset(layer)
         let affected = layer.tiles.keys.filter { $0.rect.offsetBy(dx: origin.x, dy: origin.y).intersects(region) }

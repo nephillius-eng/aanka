@@ -55,6 +55,15 @@ struct Tile {
         }
     }
 
+    mutating func preserveAlpha(_ alpha: UInt16,at offset: Int) {
+        let current = channel(offset+3)
+        guard current > 0,current != alpha else { return }
+        func premultiply(_ index: Int) -> UInt16 {
+            UInt16(clamping:(UInt32(channel(index))*UInt32(alpha)+UInt32(current)/2)/UInt32(current))
+        }
+        put(SIMD4(premultiply(offset),premultiply(offset+1),premultiply(offset+2),alpha),at:offset)
+    }
+
     var hasAlpha: Bool { stride(from: 3, to: tileByteCount, by: 4).contains { channel($0) != 0 } }
 
     func image(in space: CGColorSpace = paintSpace) -> CGImage? {
@@ -145,6 +154,12 @@ final class PaintLayer: Identifiable {
     var visible = true
     var locked = false
     var clipped = false
+    var alphaLocked = false
+    var draftLayer = false
+    var referenceLayer = false
+    var rulerScope: LayerRulerScope?
+    var rulerInsideMask = false
+    var vectorMask: [VectorPath]?
     var maskEnabled = true
     var maskLinked = true
     var opacity = 1.0
@@ -175,6 +190,11 @@ final class PaintLayer: Identifiable {
         copy.visible = visible
         copy.locked = locked
         copy.clipped = clipped
+        copy.alphaLocked = alphaLocked
+        copy.draftLayer = draftLayer
+        copy.referenceLayer = referenceLayer
+        copy.rulerInsideMask = rulerInsideMask
+        copy.vectorMask = vectorMask
         copy.maskEnabled = maskEnabled
         copy.maskLinked = maskLinked
         copy.opacity = opacity
@@ -448,7 +468,8 @@ final class Painting: ObservableObject {
         return result
     }
 
-    func flattenedImage(white: Bool = false) -> CGImage? {
+    func flattenedImage(white: Bool = false, exporting: Bool = false) -> CGImage? {
+        let excludeDraft = exporting && layers.contains(where:\.draftLayer)
         let pixelCount = width * height
         let samples = depth == 16 ? 8 : 4
         var pixels = Data(repeating: white ? 255 : 0, count: pixelCount * samples)
@@ -457,7 +478,9 @@ final class Painting: ObservableObject {
         pixels.withUnsafeMutableBytes { output in
             for y in 0..<rows {
                 for x in 0..<columns {
-                    guard let tile = renderedTile(TileKey(x: x, y: y)) else { continue }
+                    let key = TileKey(x:x,y:y)
+                    let rendered = excludeDraft ? TileCompositor(painting:self,key:key,exporting:true).render() : renderedTile(key)
+                    guard let tile = rendered else { continue }
                     for row in 0..<min(tileSize, height - y * tileSize) {
                         let count = min(tileSize, width - x * tileSize)
                         let start = ((y * tileSize + row) * width + x * tileSize) * 4
@@ -670,9 +693,10 @@ final class BrushStroke {
     }
 
     func advance(to input: PenSample, final: Bool = false) {
-        let end = filter.update(input, final: final, kind: profile.stabilizer, strength: settings.smoothing,
+        let end = filter.update(input, final:final && profile.catchUpOnRelease != false, kind: profile.stabilizer, strength: settings.smoothing,
                                 pressureStrength: settings.profile == nil ? settings.smoothing : profile.pressureSmoothing,
-                                diameter: settings.diameter)
+                                diameter: settings.diameter,speedMode:profile.stabilizerSpeed ?? .fixed,
+                                preserveCorners:profile.preserveCorners == true)
         let beginning = previous
         let edge = CGPoint(x:end.point.x-beginning.point.x,y:end.point.y-beginning.point.y)
         let length = hypot(edge.x,edge.y)
@@ -733,7 +757,7 @@ final class BrushStroke {
     }
 
     func finish() {
-        applyEndTaper()
+        finishStrokeReplay()
         guard !before.isEmpty else { return }
         let old = before
         var final: [TileKey: Snapshot] = [:]
@@ -764,10 +788,13 @@ final class BrushStroke {
         changed.removeAll(keepingCapacity: true)
     }
 
-    private func applyEndTaper() {
+    private func finishStrokeReplay() {
         defer { tape.removeAll(keepingCapacity:false) }
-        guard (profile.endTaper ?? 0) > 0, !isAirbrush, !tapeOverflow, tape.count > 1, distance > 0.75 else { return }
+        let correction = usesMediaTimer ? 0 : brushUnit(profile.postCorrection ?? 0)
+        guard ((profile.endTaper ?? 0) > 0 || correction > 0), !isAirbrush,
+              !tapeOverflow, tape.count > 1, distance > 0.75 else { return }
         let length = distance
+        let points = correction > 0 ? correctedStroke() : tape.map { $0.pen.point }
         for (key, value) in before { set(key,value:value.value) }
         painting.redraw()
         before.removeAll(keepingCapacity:true)
@@ -780,16 +807,45 @@ final class BrushStroke {
         lastDabPoint = nil
         taperDistance = length
         replaying = true
-        for entry in tape {
+        for (index, entry) in tape.enumerated() {
             timeScale = entry.timeScale
             waterBloom = entry.waterBloom
-            dab(entry.pen,recordedDirection:entry.direction,recordedSpeed:entry.speed)
+            var sample = entry.pen
+            sample.point = points[index]
+            let a = points[max(0,index-1)], b = points[min(points.count-1,index+1)]
+            let length = hypot(b.x-a.x,b.y-a.y)
+            let heading = correction > 0 && length > 0.0001 ? CGVector(dx:(b.x-a.x)/length,dy:(b.y-a.y)/length) : entry.direction
+            dab(sample,recordedDirection:heading,recordedSpeed:entry.speed)
         }
         timeScale = 1
         waterBloom = 0
         replaying = false
         taperDistance = nil
         flush()
+    }
+
+    private func correctedStroke() -> [CGPoint] {
+        let input = tape.map { $0.pen.point }
+        var points = input
+        let amount = brushUnit(profile.postCorrection ?? 0)
+        let passes = max(1,Int((amount*6).rounded()))
+        let preserve = profile.preserveCorners == true
+        for _ in 0..<passes {
+            var next = points
+            for i in 1..<(points.count-1) {
+                let before = points[i-1], after = points[i+1], center = points[i]
+                if preserve {
+                    let u = CGVector(dx:center.x-before.x,dy:center.y-before.y)
+                    let v = CGVector(dx:after.x-center.x,dy:after.y-center.y)
+                    let reach = hypot(u.dx,u.dy)*hypot(v.dx,v.dy)
+                    if (u.dx*v.dx+u.dy*v.dy) < 0.35*reach { continue }
+                }
+                next[i] = CGPoint(x:center.x+((before.x+after.x)*0.5-center.x)*amount*0.48,
+                                  y:center.y+((before.y+after.y)*0.5-center.y)*amount*0.48)
+            }
+            points = next
+        }
+        return points
     }
 
     private func sizeFactor(for dynamics: DabDynamics) -> Double {
@@ -810,7 +866,7 @@ final class BrushStroke {
         return max(0.22,min(gap*size*taper,diameter*width*0.48))
     }
 
-    private var activeStamp: ImportedBrush? { eraser && settings.erasing ? nil : settings.stamp }
+    private var activeStamp: ImportedBrush? { eraser && settings.erasing || settings.stamp?.usesProceduralTip == true ? nil : settings.stamp }
 
     private func tipGeometry(for dynamics: DabDynamics) -> (angle: Double,roundness: Double,stretch: Double) {
         let stamp = activeStamp
@@ -852,11 +908,12 @@ final class BrushStroke {
         let speed = recordedSpeed ?? filter.speed
         let startTaper = brushUnit(profile.startTaper ?? 0)
         let endTaper = brushUnit(profile.endTaper ?? 0)
-        if startTaper > 0 || endTaper > 0 {
+        let correction = usesMediaTimer ? 0 : brushUnit(profile.postCorrection ?? 0)
+        if startTaper > 0 || endTaper > 0 || correction > 0 {
             if let lastDabPoint { distance += hypot(lastDabPoint.x-sample.point.x,lastDabPoint.y-sample.point.y) }
             lastDabPoint = sample.point
         }
-        if !replaying && endTaper > 0 && !isAirbrush && !tapeOverflow {
+        if !replaying && (endTaper > 0 || correction > 0) && !isAirbrush && !tapeOverflow {
             if tape.count < 262144 { tape.append(DabRecord(pen:sample,direction:heading,speed:speed,timeScale:timeScale,waterBloom:waterBloom)) }
             else { tapeOverflow = true; tape.removeAll() }
         }
@@ -897,9 +954,10 @@ final class BrushStroke {
         let compensate = !eraser && profile.compensateDabDensity == true && profile.supportsDensityCompensation
         let nominalGap = max(0.22,2*radius*defaultInterval)
         let densityScale = compensate ? min(4,max(0.1,nextSpacing/nominalGap)) : 1
+        let grainAngle = (profile.grainAngle ?? 0) * .pi/180
         let footprint = DabFootprint(center:center,radius:width,cosine:cos(geometry.angle),sine:sin(geometry.angle),roundness:geometry.roundness,
             feather:brushUnit(profile.hardness),profile:profile,tip:settings.tip,stamp:activeStamp,sequence:sequence,
-            spread:engine.kind == .watercolor ? 1.28 : 1,
+            spread:engine.kind == .watercolor ? 1.28 : 1,grainCosine:cos(grainAngle),grainSine:sin(grainAngle),
             connections:Array(links),particles:particles,bristles:bristles)
         if engine.kind == .sketch {
             recent.append(center)
@@ -954,6 +1012,9 @@ final class BrushStroke {
         let tipDensity = brushUnit(profile.dabDensity ?? 1) * value(.dabDensity)
         let strength = settings.opacity * pressureOpacity * brushUnit(profile.flow) * value(.flow) * tipDensity * timeScale * sqrt(pressureTaper)
         let grainStrength = brushUnit(profile.grainStrength) * value(.texture)
+        let textured = profile.hasGrain
+        let alphaLock = layer.alphaLocked && !isMask
+        if alphaLock && eraser { return }
         let cap = brushUnit(profile.dabCap)
         let amount = brushUnit(profile.amount), density = brushUnit(profile.density)
         let smudging = engine.kind == .smudge
@@ -1013,13 +1074,13 @@ final class BrushStroke {
                         if edge <= 0 { continue }
                         let allowed = selection.map { Double($0.coverage(x+Int(origin.x),y+Int(origin.y))) / 255 } ?? 1
                         if allowed == 0 { continue }
-                        let paper = (water || raised || grainStrength > 0) && profile.grain != .none
+                        let paper = (water || raised || grainStrength > 0) && textured
                             ? footprint.texture(CGPoint(x:point.x+origin.x,y:point.y+origin.y)) : 0.5
-                        if grainStrength > 0 && profile.grain != .none {
+                        if grainStrength > 0 && textured {
                             let modulated = (profile.grainMode ?? .multiply).combine(edge,paper)
                             edge += (modulated-edge)*grainStrength
                         }
-                        if water && profile.grain != .none {
+                        if water && textured {
                             edge *= 1+(0.5-paper)*brushUnit(liquid.granulation)*1.15
                         }
                         if profile.dual != .none { edge = profile.dualMode.combine(edge,footprint.secondary(tipPoint)) }
@@ -1027,7 +1088,7 @@ final class BrushStroke {
                         let offset = index*4
                         let base = buildsPaint ? current : original
                         let originalAlpha = base?.channel(offset+3) ?? (isMask ? layer.maskDefault : 0)
-                        if eraser && !isMask && originalAlpha == 0 { continue }
+                        if (eraser && !isMask || alphaLock) && originalAlpha == 0 { continue }
                         let covered = Double(originalAlpha)/65535
                         let paint = eraser || isMask ? 1 : density+(amount-density)*covered
                         let dabAlpha = min(cap,brushUnit(edge*strength*paint))
@@ -1095,6 +1156,7 @@ final class BrushStroke {
                                 mix(color.y,base?.channel(offset+1) ?? 0,alpha),mix(color.z,base?.channel(offset+2) ?? 0,alpha),
                                 mix(color.w,originalAlpha,alpha)),at:offset)
                         }
+                        if alphaLock { tile.preserveAlpha(originalAlpha,at:offset) }
                         dirty = true
                     }
                 }

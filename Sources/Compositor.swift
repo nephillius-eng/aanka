@@ -13,11 +13,17 @@ func tileAddress(_ x: Int, _ y: Int) -> (key: TileKey, index: Int) {
 struct TileCompositor {
     let painting: Painting
     let key: TileKey
+    var exporting = false
+    var referenceLayers: Set<UUID>? = nil
+
+    private func included(_ layer: PaintLayer) -> Bool {
+        layer.visible && !(exporting && layer.draftLayer) && (referenceLayers?.contains(layer.id) ?? true)
+    }
 
     func render() -> Tile? {
-        let roots = painting.children(of: nil).filter(\.visible)
+        let roots = painting.children(of: nil).filter(included)
         if roots.count == 1, let layer = roots.first, layer.kind == .raster,
-           layer.opacity == 1, layer.offset == .zero, layer.mask == nil, !layer.clipped,
+           layer.opacity == 1, layer.offset == .zero, layer.mask == nil, layer.vectorMask == nil, !layer.clipped,
            layer.blend != .dissolve, let tile = layer.tiles[key],
            (tile.words != nil) == (painting.depth == 16) { return tile }
         var pixels = clearTile
@@ -44,6 +50,7 @@ struct TileCompositor {
     private func stack(_ layers: [PaintLayer], parentOrigin: CGPoint, over result: inout [Pixel]) {
         var base: [Float]?
         for layer in layers {
+            if exporting && layer.draftLayer || referenceLayers?.contains(layer.id) == false { continue }
             guard layer.visible, layer.opacity > 0 else {
                 if !layer.clipped { base = nil }
                 continue
@@ -51,15 +58,16 @@ struct TileCompositor {
             if layer.clipped && base == nil { continue }
             let origin = CGPoint(x: parentOrigin.x + layer.offset.x, y: parentOrigin.y + layer.offset.y)
             let opacity = Float(layer.opacity)
+            let vector = vectorCoverage(layer,origin:origin)
             if layer.kind == .group && layer.blend == .pass {
                 let children = painting.children(of: layer.id)
                 let before = result
                 stack(children, parentOrigin: origin, over: &result)
                 for index in result.indices {
-                    let factor = opacity * mask(layer, origin: origin, index: index) * (layer.clipped ? base?[index] ?? 0 : 1)
+                    let factor = opacity * mask(layer, origin: origin, index: index,vector:vector) * (layer.clipped ? base?[index] ?? 0 : 1)
                     result[index] = before[index] + (result[index] - before[index]) * factor
                 }
-                if !layer.clipped { base = groupAlpha(children, layer: layer, origin: origin, opacity: opacity) }
+                if !layer.clipped { base = groupAlpha(children, layer: layer, origin: origin, opacity: opacity,vector:vector) }
                 continue
             }
             guard let source = content(layer, origin: origin) else {
@@ -68,7 +76,7 @@ struct TileCompositor {
             }
             var newBase = layer.clipped ? [] : [Float](repeating: 0, count: source.count)
             for index in source.indices where source[index].w > 0 {
-                let factor = opacity * mask(layer, origin: origin, index: index) * (layer.clipped ? base?[index] ?? 0 : 1)
+                let factor = opacity * mask(layer, origin: origin, index: index,vector:vector) * (layer.clipped ? base?[index] ?? 0 : 1)
                 var pixel = source[index] * factor
                 guard pixel.w > 0 else { continue }
                 if layer.blend == .dissolve {
@@ -91,10 +99,10 @@ struct TileCompositor {
         }
     }
 
-    private func groupAlpha(_ children: [PaintLayer], layer: PaintLayer, origin: CGPoint, opacity: Float) -> [Float] {
+    private func groupAlpha(_ children: [PaintLayer], layer: PaintLayer, origin: CGPoint, opacity: Float, vector: Data?) -> [Float] {
         var isolated = clearTile
         stack(children, parentOrigin: origin, over: &isolated)
-        return isolated.indices.map { isolated[$0].w * opacity * mask(layer, origin: origin, index: $0) }
+        return isolated.indices.map { isolated[$0].w * opacity * mask(layer, origin: origin, index: $0,vector:vector) }
     }
 
     private func localCoordinate(_ origin: CGPoint, _ index: Int) -> (Int, Int) {
@@ -102,11 +110,30 @@ struct TileCompositor {
          key.y * tileSize + index / tileSize - Int(origin.y.rounded()))
     }
 
-    private func mask(_ layer: PaintLayer, origin: CGPoint, index: Int) -> Float {
-        guard layer.maskEnabled, let mask = layer.mask else { return 1 }
+    private func mask(_ layer: PaintLayer, origin: CGPoint, index: Int, vector: Data?) -> Float {
+        guard layer.maskEnabled else { return 1 }
+        let vectorAlpha = vector.map { Float($0[index])/255 } ?? 1
+        guard let mask = layer.mask else { return vectorAlpha }
         let (x, y) = localCoordinate(origin, index)
         let address = tileAddress(x, y)
-        return Float(mask[address.key]?.channel(address.index + 3) ?? layer.maskDefault) / 65535
+        return vectorAlpha * Float(mask[address.key]?.channel(address.index + 3) ?? layer.maskDefault) / 65535
+    }
+
+    func vectorCoverage(_ layer: PaintLayer,origin: CGPoint) -> Data? {
+        guard layer.maskEnabled,let shape = layer.vectorMaskShape else { return nil }
+        let length = tileSize*tileSize
+        if !shape.boundingBoxOfPath.offsetBy(dx:origin.x,dy:origin.y).intersects(key.rect) {
+            return Data(repeating:0,count:length)
+        }
+        guard let context = CGContext(data:nil,width:tileSize,height:tileSize,bitsPerComponent:8,bytesPerRow:tileSize,
+            space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue),
+              let data = context.data else { return nil }
+        context.translateBy(x:origin.x-key.rect.minX,y:key.rect.maxY-origin.y)
+        context.scaleBy(x:1,y:-1)
+        context.setFillColor(gray:1,alpha:1)
+        context.addPath(shape)
+        context.fillPath(using:.evenOdd)
+        return Data(bytes:data,count:length)
     }
 
     private func content(_ layer: PaintLayer, origin: CGPoint) -> [Pixel]? {

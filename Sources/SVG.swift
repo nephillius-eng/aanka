@@ -171,25 +171,37 @@ enum SVGWriter {
             value.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
                  .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
         }
+        func commands(_ path: VectorPath) -> String {
+            guard let first = path.nodes.first?.point, path.nodes.count > 1 else { return "" }
+            var segments = ["M \(point(first))"]
+            var pairs = Array(zip(path.nodes,path.nodes.dropFirst()))
+            if path.closed { pairs.append((path.nodes.last!,path.nodes.first!)) }
+            for (from,to) in pairs {
+                if from.outgoing != nil || to.incoming != nil {
+                    segments.append("C \(point(from.outgoing ?? from.point)) \(point(to.incoming ?? to.point)) \(point(to.point))")
+                } else { segments.append("L \(point(to.point))") }
+            }
+            if path.closed { segments.append("Z") }
+            return segments.joined(separator:" ")
+        }
         func visit(_ parent: UUID?, indent: String) {
             for layer in drawing.children(of: parent) {
-                if layer.kind == .raster || layer.kind == .text { continue }
+                if layer.draftLayer || layer.kind == .raster || layer.kind == .text { continue }
                 let offset = point(layer.offset)
-                lines.append("\(indent)<g aria-label=\"\(escape(layer.name))\" transform=\"translate(\(offset))\" opacity=\"\(number(layer.opacity))\"\(layer.visible ? "" : " display=\"none\"")>")
+                var clip = ""
+                if layer.maskEnabled,let paths = layer.vectorMask {
+                    let id = "clip-"+layer.id.uuidString
+                    let data = paths.map(commands).joined(separator:" ")
+                    lines.append("\(indent)<defs><clipPath id=\"\(id)\"><path d=\"\(data)\" clip-rule=\"evenodd\"/></clipPath></defs>")
+                    clip = " clip-path=\"url(#\(id))\""
+                }
+                lines.append("\(indent)<g aria-label=\"\(escape(layer.name))\" transform=\"translate(\(offset))\" opacity=\"\(number(layer.opacity))\"\(layer.visible ? "" : " display=\"none\"")\(clip)>")
                 for path in layer.paths {
-                    guard let first = path.nodes.first?.point, path.nodes.count > 1 else { continue }
-                    var segments = ["M \(point(first))"]
-                    var pairs = Array(zip(path.nodes, path.nodes.dropFirst()))
-                    if path.closed { pairs.append((path.nodes.last!, path.nodes.first!)) }
-                    for (from, to) in pairs {
-                        if from.outgoing != nil || to.incoming != nil {
-                            segments.append("C \(point(from.outgoing ?? from.point)) \(point(to.incoming ?? to.point)) \(point(to.point))")
-                        } else { segments.append("L \(point(to.point))") }
-                    }
-                    if path.closed { segments.append("Z") }
+                    let data = commands(path)
+                    guard !data.isEmpty else { continue }
                     let fill = path.fill.map { "#" + Pigment($0).hex } ?? "none"
                     let stroke = path.width > 0 ? "#" + Pigment(path.stroke).hex : "none"
-                    lines.append("\(indent)  <path d=\"\(segments.joined(separator: " "))\" fill=\"\(fill)\" stroke=\"\(stroke)\" stroke-width=\"\(number(path.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
+                    lines.append("\(indent)  <path d=\"\(data)\" fill=\"\(fill)\" stroke=\"\(stroke)\" stroke-width=\"\(number(path.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
                 }
                 if layer.kind == .group { visit(layer.id, indent: indent + "  ") }
                 lines.append("\(indent)</g>")

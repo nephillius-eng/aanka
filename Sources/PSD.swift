@@ -253,21 +253,23 @@ enum PSDCodec {
                     var row = PSDLayer(name: String(layer.name.prefix(255)), kind: layer.kind == .group ? .group : .raster,
                         parent: parent, x: layer.kind == .group ? 0 : Int(topLeft.x + bounds.minX),
                         y: layer.kind == .group ? 0 : Int(topLeft.y + bounds.minY),
-                        width: Int(bounds.width), height: Int(bounds.height), visible: layer.visible, locked: layer.locked,
+                        width: Int(bounds.width), height: Int(bounds.height), visible: layer.visible && !layer.draftLayer, locked: layer.locked,
                         clipped: layer.clipped, opacity: layer.opacity, blend: layer.blend.psdKey, label: layer.label.rawValue)
                     if !bounds.isEmpty {
                         try exportPixels(tiles, bounds: bounds, depth: painting.depth, maskDefault: nil)
                             .write(to: directory.appendingPathComponent("\(index).rgba"))
                     }
-                    if let mask = layer.mask {
-                        let rect = occupied(mask, frame: layer.maskFrame, mask: layer.maskDefault)
+                    let vectorMask = painting.rasterizedVectorMask(layer)
+                    if let mask = vectorMask ?? layer.mask {
+                        let outside: UInt16 = vectorMask == nil ? layer.maskDefault : 0
+                        let rect = occupied(mask, frame: vectorMask == nil ? layer.maskFrame : nil, mask: outside)
                         pixels += Int(rect.width * rect.height)
                         guard pixels <= 128 * 1024 * 1024, rect.width <= 8192, rect.height <= 8192 else { throw DrawingFileError.tooLarge }
                         row.mask = PSDMask(x: Int(topLeft.x + rect.minX) - row.x, y: Int(topLeft.y + rect.minY) - row.y,
                                             width: Int(rect.width), height: Int(rect.height), enabled: layer.maskEnabled,
-                                            relative: layer.maskLinked, outside: Int((UInt32(layer.maskDefault) + 128) / 257))
+                                            relative: layer.maskLinked, outside: Int((UInt32(outside) + 128) / 257))
                         if !rect.isEmpty {
-                            try exportPixels(mask, bounds: rect, depth: painting.depth, maskDefault: layer.maskDefault)
+                            try exportPixels(mask, bounds: rect, depth: painting.depth, maskDefault: outside)
                                 .write(to: directory.appendingPathComponent("\(index).mask"))
                         }
                     }
@@ -331,7 +333,7 @@ enum PSDCodec {
     private static func installComposite(stage: URL, destination: URL, painting: Painting) throws {
         let original = try Data(contentsOf: stage, options: .mappedIfSafe)
         let layout = try PSDAudit(original)
-        guard let image = painting.flattenedImage(), let provider = image.dataProvider?.data,
+        guard let image = painting.flattenedImage(exporting:true), let provider = image.dataProvider?.data,
               let merged = CFDataGetBytePtr(provider) else { throw DrawingFileError.image }
         var output = original.prefix(layout.compositeOffset)
         let depth = painting.depth

@@ -19,6 +19,11 @@ if CommandLine.arguments.contains("--self-test") {
         try runLiveMediaChecks()
         try runCompactToolChecks()
         try runBrushSpacingAndDensityChecks()
+        try runStudioCorrectionChecks()
+        if let index = CommandLine.arguments.firstIndex(of:"--sut-fixtures"),
+           CommandLine.arguments.indices.contains(index+1) {
+            try runSUTChecks(fixtures:URL(fileURLWithPath:CommandLine.arguments[index+1]))
+        }
         try runSymmetryChecks()
         print("Aanka self-test passed")
     } catch {

@@ -105,7 +105,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item("Import Drawing as Page…", #selector(importBookPage), in: file)
         item("Export Current Page…", #selector(exportCurrentPage), in: file)
         item("Import Image as Layer…", #selector(importImage), command: .importImage, in: file)
-        item("Import Photoshop Brushes…", #selector(importBrushes), command: .importBrush, in: file)
+        item("Import Brushes…", #selector(importBrushes), command: .importBrush, in: file)
         file.addItem(.separator())
         item("Save", #selector(saveDrawing), command: .save, in: file)
         item("Save As…", #selector(saveAs), command: .saveAs, in: file)
@@ -529,21 +529,30 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @objc func importBrushes() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [abrType]
+        panel.allowedContentTypes = [abrType,UTType(filenameExtension:"sut",conformingTo:.data) ?? .data]
         panel.allowsMultipleSelection = true
-        panel.message = "Import Photoshop ABR brush packs into the local brush library."
+        panel.message = "Import Photoshop ABR packs or Clip Studio Paint SUT brushes."
         guard panel.runModal() == .OK else { return }
         var imported: [ImportedBrush] = []
         var messages: [String] = []
         for url in panel.urls {
-            guard url.pathExtension.lowercased() == "abr" else { continue }
+            let type = url.pathExtension.lowercased()
+            guard type == "abr" || type == "sut" else { continue }
             do {
-                let pack = try ABRReader.load(url)
+                let pack = try type == "abr" ? ABRReader.load(url) : SUTReader.load(url)
                 imported += pack.brushes
                 messages += pack.warnings.map { url.lastPathComponent + ": " + $0 }
             } catch { messages.append(url.lastPathComponent + ": " + error.localizedDescription) }
         }
         do {
+            if !imported.isEmpty, !messages.isEmpty {
+                let review = NSAlert()
+                review.messageText = "Review Brush Import"
+                review.informativeText = warningText(messages)
+                review.addButton(withTitle:"Import \(imported.count) Brushes")
+                review.addButton(withTitle:"Cancel")
+                guard review.runModal() == .alertFirstButtonReturn else { return }
+            }
             if !imported.isEmpty {
                 let new = workspace.brushes + imported
                 try BrushLibrary.save(new)
@@ -551,7 +560,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 workspace.choose(imported[0])
                 docks.reveal(.brushes)
             }
-            if !messages.isEmpty { report(imported.isEmpty ? "No Brushes Imported" : "Imported \(imported.count) Brushes", details: warningText(messages)) }
+            if imported.isEmpty && !messages.isEmpty { report("No Brushes Imported",details:warningText(messages)) }
         } catch { present(error) }
     }
 
@@ -597,9 +606,17 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         workspace.canvas?.discardTransform()
         workspace.canvas?.finishPath(closed: false)
         workspace.canvas?.commitStroke()
-        if painting.layers.contains(where: { ($0.kind == .vector && !$0.paths.isEmpty) || $0.lettering != nil }),
-           !confirm("Rasterize vector and text layers for PSD?", details: "Aanka will export paths and text as pixels in the PSD copy.",
-                    button: "Export PSD") { return }
+        var warnings: [String] = []
+        if painting.layers.contains(where:{ ($0.kind == .vector && !$0.paths.isEmpty) || $0.lettering != nil }) {
+            warnings.append("Vector paths and text will be rasterized in the PSD copy.")
+        }
+        if painting.layers.contains(where:{ $0.vectorMask != nil }) {
+            warnings.append("Editable vector masks will be exported as pixel masks.")
+        }
+        if painting.layers.contains(where:{ $0.draftLayer || $0.referenceLayer || $0.alphaLocked || $0.rulerScope != nil }) {
+            warnings.append("Draft layers export hidden. Reference tags, alpha locks, and ruler assignments stay in the Aanka project.")
+        }
+        if !warnings.isEmpty && !confirm("Review PSD Export",details:warningText(warnings),button:"Export PSD") { return }
         guard let url = exportLocation(type: psdType, extension: "psd") else { return }
         do { try PSDCodec.write(painting, to: url) }
         catch { present(error) }
@@ -616,7 +633,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if painting.layers.contains(where: { $0.lettering != nil }) { warnings.append("Text layers will be omitted.") }
         if painting.layers.contains(where: { $0.kind == .raster && !$0.tiles.isEmpty }) { warnings.append("Raster layers will be omitted.") }
         if painting.layers.contains(where: { $0.kind != .raster && ($0.mask != nil || $0.clipped || ($0.blend != .normal && $0.blend != .pass)) }) {
-            warnings.append("Layer masks, clipping, and blend modes will be omitted.")
+            warnings.append("Raster masks, clipping, and blend modes will be omitted.")
         }
         if !warnings.isEmpty && !confirm("Export vector paths only?", details: warningText(warnings), button: "Export SVG") { return }
         guard let url = exportLocation(type: .svg, extension: "svg") else { return }

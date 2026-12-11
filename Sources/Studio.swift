@@ -62,8 +62,8 @@ struct Studio: View {
                         toolRail.zIndex(1)
                         divider
                         if docks.active(.leading) != nil || docks.active(.lowerLeft) != nil {
-                            leftDock.frame(width: max(195,docks.dimension(.leading, fallback: 228))).zIndex(1)
-                            resize(.leading, vertical: false, fallback: 228, limits: 195...325)
+                            leftDock.frame(width: max(207,docks.dimension(.leading, fallback: 228))).zIndex(1)
+                            resize(.leading, vertical: false, fallback: 228, limits: 207...325)
                         }
                         CanvasSurface(workspace: workspace)
                             .id(ObjectIdentifier(painting))
@@ -181,7 +181,9 @@ struct Studio: View {
             } else if workspace.tool == .fill {
                 valueSlider("Tolerance",value:$workspace.fillTolerance,range:0...1,step:0.01,
                             display:"\(Int(workspace.fillTolerance*100))%").frame(maxWidth:165)
-                Toggle("All Visible Layers",isOn:$workspace.fillMerged).toggleStyle(.checkbox).fixedSize()
+                Picker("Fill Source",selection:$workspace.fillSource) {
+                    ForEach(FillSource.allCases) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().fixedSize().help("Choose which layers define fill boundaries")
                 Toggle("Adjacent Only",isOn:$workspace.fillContiguous).toggleStyle(.checkbox).fixedSize()
                 rasterPaintOpacity
             } else if workspace.tool == .gradient {
@@ -600,7 +602,7 @@ struct Studio: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing:5) {
                 TextField("Search presets", text: $search).textFieldStyle(.roundedBorder).font(.system(size: 11))
-                icon("square.and.arrow.down", "Import Photoshop Brushes") { actions.importBrushes() }
+                icon("square.and.arrow.down", "Import Brushes") { actions.importBrushes() }
                 icon("slider.horizontal.3", "Brush Settings") { docks.reveal(.brushSettings) }
             }.padding(.horizontal, 7).padding(.top, 5)
             Picker("Brush family",selection:$brushFamily) {
@@ -616,6 +618,21 @@ struct Studio: View {
                             workspace.choose(tip); focusCanvas()
                         }
                     }
+                    let studio = StudioPresets.brushes.filter {
+                        brushFamily.contains($0.design?.engine ?? .pixel) &&
+                        (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))
+                    }
+                    if !studio.isEmpty {
+                        Text("AANKA STUDIO").font(.system(size:9,weight:.semibold)).foregroundStyle(secondaryInk).padding(.top,6)
+                        ForEach(studio) { brush in
+                            presetRow(brush.name,sample:workspace.sample(for:brush),
+                                      active:workspace.tool != .eraser && workspace.imported?.id == brush.id) {
+                                workspace.choose(brush)
+                                focusCanvas()
+                            }
+                        }
+                    }
+
                     if !engines.isEmpty {
                         Text("BRUSH ENGINES").font(.system(size: 9,weight:.semibold)).foregroundStyle(secondaryInk).padding(.top,8)
                     }
@@ -699,6 +716,7 @@ struct Studio: View {
                         opacityStart = nil
                     }
                 }.id(layer.id)
+                layerOptionsBar(layer)
             }
             ScrollView {
                 LazyVStack(spacing: 4) {
@@ -745,7 +763,12 @@ struct Studio: View {
                         if layer.kind != .raster {
                             Image(systemName: layer.kind == .group ? "folder" : layer.kind == .text ? "textformat" : "point.topleft.down.to.point.bottomright.curvepath")
                         }
-                        if layer.clipped { Image(systemName: "arrow.turn.down.right") }
+                        if layer.clipped { Image(systemName:"arrow.turn.down.right").help("Clipped") }
+                        if layer.alphaLocked { Image(systemName:"checkerboard.rectangle").help("Transparent pixels locked") }
+                        if layer.draftLayer { Image(systemName:"pencil.line").help("Draft layer") }
+                        if layer.referenceLayer { Image(systemName:"scope").help("Reference layer") }
+                        if layer.vectorMask != nil { Image(systemName:"point.topleft.down.to.point.bottomright.curvepath").help("Vector mask").opacity(layer.maskEnabled ? 1 : 0.4) }
+                        if layer.rulerScope != nil { Image(systemName:"ruler").help("Ruler owner") }
                         if painting.keyLayer == layer.id { Image(systemName: "key.fill").foregroundStyle(accent) }
                     }.font(.system(size: 9)).foregroundStyle(secondaryInk)
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -775,15 +798,15 @@ struct Studio: View {
                             Button(label.rawValue.capitalized) { painting.change(layer, \.label, label, action: "Set Layer Label") }
                         }
                     }
-                    Button(layer.clipped ? "Release Clipping Mask" : "Clip to Layer Below") {
-                        painting.change(layer, \.clipped, !layer.clipped, action: "Set Clipping Mask")
-                    }
-                    if layer.mask == nil { Button("Add Layer Mask") { painting.addMask(layer) } }
-                    else {
-                        Button(layer.maskEnabled ? "Disable Layer Mask" : "Enable Layer Mask") {
-                            painting.change(layer, \.maskEnabled, !layer.maskEnabled, action: "Toggle Layer Mask")
-                        }
-                        Button("Delete Layer Mask") { painting.removeMask(layer) }
+                    layerFlags(layer)
+                    Menu("Masks") { maskActions(layer) }
+                    Menu("Rulers") { rulerActions(layer) }
+                    if layer.kind == .raster {
+                        Button("Convert Empty Layer to Vector") {
+                            if painting.canConvertEmptyRaster(layer) {
+                                painting.change(layer,\.kind,.vector,action:"Convert to Vector Layer")
+                            }
+                        }.disabled(!painting.canConvertEmptyRaster(layer))
                     }
                     Button("Move to Root") { painting.dropLayer(layer.id, on: nil, into: false) }.disabled(layer.parent == nil)
                     Button("Duplicate") { painting.select(layer); painting.duplicateLayer() }
@@ -791,6 +814,92 @@ struct Studio: View {
                         if !selected { painting.select(layer) }; painting.removeLayer()
                     }.disabled(painting.layers.count <= 1)
                 }
+        }
+    }
+
+    private func layerOptionsBar(_ layer: PaintLayer) -> some View {
+        HStack(spacing:3) {
+            icon("arrow.turn.down.right","Clip to Layer Below",active:layer.clipped) {
+                painting.change(layer,\.clipped,!layer.clipped,action:"Set Clipping Mask")
+            }
+            icon("checkerboard.rectangle","Lock Transparent Pixels",active:layer.alphaLocked) {
+                painting.change(layer,\.alphaLocked,!layer.alphaLocked,action:"Set Alpha Lock")
+            }.disabled(layer.kind != .raster)
+            icon("pencil.line","Set Draft Layer",active:layer.draftLayer) {
+                painting.change(layer,\.draftLayer,!layer.draftLayer,action:"Set Draft Layer")
+            }
+            icon("scope","Set Reference Layer",active:layer.referenceLayer) {
+                painting.change(layer,\.referenceLayer,!layer.referenceLayer,action:"Set Reference Layer")
+            }
+            Spacer(minLength:0)
+            Menu { maskActions(layer) } label: { Image(systemName:"rectangle.inset.filled") }
+                .menuStyle(.borderlessButton).fixedSize().help("Mask Options")
+            Menu { rulerActions(layer) } label: { Image(systemName:"ruler") }
+                .menuStyle(.borderlessButton).fixedSize().help("Ruler Options")
+        }.controlSize(.mini)
+    }
+
+    @ViewBuilder private func layerFlags(_ layer: PaintLayer) -> some View {
+        Button(layer.clipped ? "Release Clipping Mask" : "Clip to Layer Below") {
+            painting.change(layer,\.clipped,!layer.clipped,action:"Set Clipping Mask")
+        }
+        if layer.kind == .raster {
+            Button(layer.alphaLocked ? "Unlock Transparent Pixels" : "Lock Transparent Pixels") {
+                painting.change(layer,\.alphaLocked,!layer.alphaLocked,action:"Set Alpha Lock")
+            }
+        }
+        Button(layer.draftLayer ? "Clear Draft Status" : "Set as Draft Layer") {
+            painting.change(layer,\.draftLayer,!layer.draftLayer,action:"Set Draft Layer")
+        }
+        Button(layer.referenceLayer ? "Clear Reference Status" : "Set as Reference Layer") {
+            painting.change(layer,\.referenceLayer,!layer.referenceLayer,action:"Set Reference Layer")
+        }
+    }
+
+    @ViewBuilder private func maskActions(_ layer: PaintLayer) -> some View {
+        if layer.mask == nil {
+            Button("Add Alpha Mask") { painting.addMask(layer) }.disabled(!painting.editable(layer))
+            Button("Alpha Mask from Selection") { painting.addSelectionMask(layer) }
+                .disabled(painting.selection == nil || !painting.editable(layer))
+        }
+        if layer.mask != nil || layer.vectorMask != nil {
+            Button(layer.maskEnabled ? "Disable Masks" : "Enable Masks") {
+                painting.change(layer,\.maskEnabled,!layer.maskEnabled,action:"Toggle Layer Masks")
+            }
+        }
+        let source = painting.layers.first { $0.id == painting.keyLayer && $0.id != layer.id && $0.kind == .vector }
+        Button("Vector Mask from Key Layer") {
+            if let source { painting.setVectorMask(layer,from:source) }
+        }.disabled(source?.paths.contains(where:{ $0.closed }) != true || !painting.editable(layer))
+        if layer.mask != nil {
+            Button("Delete Alpha Mask") { painting.removeMask(layer) }.disabled(!painting.editable(layer))
+        }
+        if layer.vectorMask != nil {
+            Button("Delete Vector Mask") { painting.change(layer,\.vectorMask,nil,action:"Delete Vector Mask") }
+                .disabled(!painting.editable(layer))
+        }
+    }
+
+    @ViewBuilder private func rulerActions(_ layer: PaintLayer) -> some View {
+        Menu("Add Ruler on This Layer") {
+            ForEach(GeometricRuler.Kind.allCases,id:\.self) { kind in
+                Button(kind.rawValue) {
+                    painting.select(layer)
+                    workspace.canvas?.setGeometricRuler(kind)
+                    painting.setRulerScope(.layer,on:layer)
+                }
+            }
+        }
+        Menu("Ruler Scope") {
+            ForEach(LayerRulerScope.allCases) { scope in
+                Button(scope.rawValue) { painting.setRulerScope(scope,on:layer) }
+            }
+        }.disabled(painting.geometricRuler == nil && painting.perspective == nil && painting.symmetry == nil)
+        if layer.rulerScope != nil {
+            Button(layer.rulerInsideMask ? "Allow Snapping Outside Mask" : "Snap Inside Mask Only") {
+                painting.change(layer,\.rulerInsideMask,!layer.rulerInsideMask,action:"Set Ruler Mask Scope")
+            }.disabled(layer.mask == nil && layer.vectorMask == nil)
+            Button("Detach Ruler from Layer") { painting.setRulerScope(nil,on:layer) }
         }
     }
 
@@ -891,8 +1000,7 @@ struct Studio: View {
                              display: String, editing: @escaping (Bool) -> Void = { _ in }) -> some View {
         HStack(spacing: 8) {
             Text(title).frame(width: 59, alignment: .leading)
-            Slider(value: value, in: range, step: step, onEditingChanged: editing)
-                .labelsHidden().controlSize(.mini).accessibilityLabel(title)
+            StudioValueTrack(label:title,value:value,range:range,step:step,editing:editing)
             Text(display).monospacedDigit().frame(width: 43, alignment: .trailing).foregroundStyle(primaryInk)
         }.font(.system(size: 11)).foregroundStyle(secondaryInk).frame(height: 22)
     }

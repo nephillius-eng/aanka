@@ -1,5 +1,10 @@
 import AppKit
 
+enum FillSource: String, CaseIterable, Identifiable {
+    case visible = "All Visible Layers", layer = "Current Layer", reference = "Reference Layers"
+    var id: Self { self }
+}
+
 enum FigureKind: String, CaseIterable, Identifiable {
     case line = "Line", rectangle = "Rectangle", ellipse = "Ellipse"
     var id: Self { self }
@@ -95,7 +100,9 @@ extension Painting {
                     let i = ((y-key.y*tileSize)*tileSize+x-key.x*tileSize)*4
                     let under = SIMD4(Float(tile.channel(i)),Float(tile.channel(i+1)),
                                      Float(tile.channel(i+2)),Float(tile.channel(i+3)))
-                    let output = ink*65535+under*(1-ink.w)
+                    if layer.alphaLocked && under.w == 0 { continue }
+                    let lay = layer.alphaLocked ? ink*under.w : ink*65535
+                    let output = lay+under*(1-ink.w)
                     func word(_ value: Float) -> UInt16 { UInt16(clamping:Int(value.rounded())) }
                     let value = SIMD4(word(output.x),word(output.y),word(output.z),word(output.w))
                     if value != SIMD4(tile.channel(i),tile.channel(i+1),tile.channel(i+2),tile.channel(i+3)) {
