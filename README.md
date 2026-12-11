@@ -1,10 +1,10 @@
-# Aanka 0.5
+# Aanka 0.6
 
 A native Apple Silicon illustration workspace. The app can launch on macOS 13 or later. The bundled layered PSD codec requires macOS 15 or later.
 
 ## Build and test
 
-With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.5.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
+With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.6.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
 
 Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fixtures` to check actual Photoshop PSD and ABR files alongside the synthetic format and raster tests.
 
@@ -22,7 +22,7 @@ Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fix
 
 ## Brushes
 
-The Brush Presets dock shows a rendered stroke for each preset. Its Brush Settings dock shows the active profile and a larger sample that updates as controls change. Switch among the ten engines from Brush Presets or the Engine picker. Position stabilization, pressure smoothing, dynamics curves, and taper are independent. Brush Settings edits are stored per preset.
+The Brush Presets dock shows a rendered stroke for each preset. Its Brush Settings dock shows the active profile and a larger sample that updates as controls change. Switch among the eleven engines from Brush Presets or the Engine picker. Position stabilization, pressure smoothing, dynamics curves, and taper are independent. Brush Settings edits are stored per preset.
 
 Color Smudge has Smearing and Dulling modes. ABR import now maps supported pressure, tilt, direction, flow, and dual-tip metadata. Photoshop-only tip physics and unsupported features are reported at import.
 
@@ -47,6 +47,14 @@ The Eyedropper can sample the visible composite or active layer at a point or ov
 Press **T** and click the canvas to add text. Select a range in the editor and use **Apply Style** to mix fonts, sizes, and colors. The editor supports bold and italic faces, alignment, tracking, line spacing, and optional wrapping to a width in canvas pixels. Click a text layer on the canvas with the Text tool or use **Layer → Edit Text Layer** to revise it.
 
 Text stays editable in the native drawing. **Layer → Rasterize Text Layer** converts it to paint and can be undone. PNG renders the text, and PSD export offers a rasterized copy. SVG path export omits text.
+
+## Live media brushes
+
+Choose **Watercolor** or **Impasto Paint** under **Brush Engines**. Watercolor has feathered edges, paper granulation, and pigment pickup. Hold the pen down briefly to see the wash spread. Reduce **Pigment Load** to zero to move existing color without adding foreground pigment. **Water**, **Granulation**, and **Edge Darkening** are adjustable per preset.
+
+Impasto paints pressure-sensitive highlights and shadows across its bristle ridges. Stylus tilt directs the texture when no rotation input is assigned. **Paint Thickness**, **Color Pickup**, **Bristle Ridges**, and **Light Angle** change the stroke as it is painted. Both engines use the selected paper texture and blend with pixels on the current raster layer.
+
+Media effects are rendered into the layer pixels and follow layer masks, selections, and undo. Water spread runs during pen contact. Lighting is applied when the mark is made.
 
 ## Desktop workflow
 

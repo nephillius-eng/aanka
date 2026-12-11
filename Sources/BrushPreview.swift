@@ -48,14 +48,15 @@ enum BrushSampleRenderer {
         painting.reset(width:width,height:height,layers:[layer],url:nil,clean:true)
         let y = Double(height)*0.52
         let size = request.detailed ? min(36,max(3,request.size)) : min(21,max(4,request.size*0.66))
-        let stripe = design.engine == .smudge || design.engine == .eraser
+        let testsWetMix = request.detailed && (design.engine == .watercolor || design.engine == .impasto)
+        let stripe = design.engine == .smudge || design.engine == .eraser || testsWetMix
         if stripe {
             let sample = design.engine == .eraser ? 0xA49380 : 0xE76D55
             let settings = BrushSettings(tip:.ink,pigment:Pigment(UInt32(sample)),diameter:Double(height)*0.69,
                                          opacity:0.94,smoothing:0,erasing:false)
-            let start = CGPoint(x:Double(width)*0.17,y:y)
+            let start = CGPoint(x:Double(width)*(testsWetMix ? 0.46 : 0.17),y:y)
             let stroke = BrushStroke(painting:painting,layer:layer,settings:settings,start:PenSample(point:start,pressure:1))
-            let end = CGPoint(x:Double(width)*(design.engine == .eraser ? 0.83 : 0.37),y:y)
+            let end = CGPoint(x:Double(width)*(testsWetMix ? 0.56 : design.engine == .eraser ? 0.83 : 0.37),y:y)
             stroke.advance(to:PenSample(point:end,pressure:1),final:true)
             stroke.finish()
             if design.engine == .smudge {

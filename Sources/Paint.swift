@@ -553,6 +553,8 @@ final class BrushStroke {
     private let symmetryTransforms: [CGAffineTransform]
     private var lastAirTime: TimeInterval?
     private var timeScale = 1.0
+    private var lastWaterTime: TimeInterval?
+    private var waterBloom = 0.0
     private var distance = 0.0
     private var lastDabPoint: CGPoint?
     private var taperDistance: Double?
@@ -563,6 +565,8 @@ final class BrushStroke {
         let pen: PenSample
         let direction: CGVector
         let speed: Double
+        let timeScale: Double
+        let waterBloom: Double
     }
     private var tape: [DabRecord] = []
     private let isMask: Bool
@@ -591,7 +595,7 @@ final class BrushStroke {
         let kind: StrokeEngine = isEraser ? .eraser : isMask && design.engine == .smudge ? .pixel : design.engine
         engine = makeBrushEngine(kind)
         profile = design
-        buildsPaint = !isEraser && (design.buildUp || kind == .smudge || kind == .airbrush)
+        buildsPaint = !isEraser && (design.buildUp || kind.buildsPaint)
         filter = StrokeFilter(start: start)
         let offset = painting.absoluteOffset(layer)
         let layerOrigin = CGPoint(x:offset.x.rounded(),y:offset.y.rounded())
@@ -626,7 +630,27 @@ final class BrushStroke {
     }
 
     var isAirbrush: Bool { engine.kind == .airbrush }
-    var usedForeground: Pigment? { !eraser && !isMask && !before.isEmpty ? settings.pigment : nil }
+    var usedForeground: Pigment? {
+        !eraser && !isMask && !before.isEmpty && (engine.kind != .watercolor || profile.waterSettings.pigment > 0)
+            ? settings.pigment : nil
+    }
+
+    var usesMediaTimer: Bool { isAirbrush || engine.kind == .watercolor }
+
+    func tickWetMedia(at time: TimeInterval) {
+        if isAirbrush { tickAirbrush(at:time); return }
+        guard engine.kind == .watercolor else { return }
+        let held = filter.last
+        let elapsed = time-held.time
+        guard elapsed > 0.045, elapsed <= 0.72, time-(lastWaterTime ?? held.time) >= 0.035 else { return }
+        lastWaterTime = time
+        waterBloom = elapsed/0.72
+        timeScale = brushUnit(profile.waterSettings.water)*0.48*(1-waterBloom*0.55)
+        dab(held)
+        waterBloom = 0
+        timeScale = 1
+        flush()
+    }
 
     func tickAirbrush(at time: TimeInterval) {
         guard isAirbrush, let lastAirTime, time > lastAirTime else { return }
@@ -748,7 +772,13 @@ final class BrushStroke {
         lastDabPoint = nil
         taperDistance = length
         replaying = true
-        for entry in tape { dab(entry.pen, recordedDirection:entry.direction, recordedSpeed:entry.speed) }
+        for entry in tape {
+            timeScale = entry.timeScale
+            waterBloom = entry.waterBloom
+            dab(entry.pen,recordedDirection:entry.direction,recordedSpeed:entry.speed)
+        }
+        timeScale = 1
+        waterBloom = 0
         replaying = false
         taperDistance = nil
         flush()
@@ -786,7 +816,7 @@ final class BrushStroke {
             lastDabPoint = sample.point
         }
         if !replaying && endTaper > 0 && !isAirbrush && !tapeOverflow {
-            if tape.count < 262144 { tape.append(DabRecord(pen:sample,direction:heading,speed:speed)) }
+            if tape.count < 262144 { tape.append(DabRecord(pen:sample,direction:heading,speed:speed,timeScale:timeScale,waterBloom:waterBloom)) }
             else { tapeOverflow = true; tape.removeAll() }
         }
         let length = max(1,settings.diameter)
@@ -816,24 +846,29 @@ final class BrushStroke {
         let angle = (stamp?.angle ?? (tilt > 0 ? dynamics.tiltAngle : 0)) + rotation + modulation
         let stretch = tilted ? 1+tilt*0.85 : 1
         let roundness = min(1,max(0.08,profile.roundness*value(.roundness)/stretch))
-        let width = radius * stretch
+        let width = radius*stretch*(engine.kind == .watercolor
+            ? 1+0.20*waterBloom*brushUnit(profile.waterSettings.water) : 1)
         let links = engine.kind == .sketch ? recent.filter { point in
             let distance = hypot(point.x-center.x,point.y-center.y)
             return distance > radius*0.62 && distance < radius*1.85
         }.suffix(4) : []
-        let directionAngle = engine.kind == .bristle ? dynamics.angle : 0
+        let directionAngle = engine.kind == .impasto && rotationInput == .off
+            ? (dynamics.tiltStrength > 0.15 ? dynamics.tiltAngle : dynamics.angle)
+            : engine.kind == .bristle ? dynamics.angle : 0
         let bristles = engine.kind == .bristle ? Self.bristles(count:5+Int(brushUnit(profile.mediaDensity)*17)) : []
         let particles = engine.kind == .spray ? Self.particles(sequence:sequence,count:3+Int(brushUnit(profile.sprayRate)*22)) : []
         let tipAngle = angle+directionAngle
         let footprint = DabFootprint(center:center,radius:width,cosine:cos(tipAngle),sine:sin(tipAngle),roundness:roundness,
             feather:brushUnit(profile.hardness),profile:profile,tip:settings.tip,stamp:stamp,sequence:sequence,
+            spread:engine.kind == .watercolor ? 1.28 : 1,
             connections:Array(links),particles:particles,bristles:bristles)
         if engine.kind == .sketch {
             recent.append(center)
             if recent.count>18 { recent.removeFirst() }
         }
         let smudging = engine.kind == .smudge
-        let sourceTiles = smudging && !profile.sampleMerged ? layer.tiles : [:]
+        let liveMedia = !isMask && (engine.kind == .watercolor || engine.kind == .impasto)
+        let sourceTiles = liveMedia || (smudging && !profile.sampleMerged) ? layer.tiles : [:]
         var mergedTiles: [TileKey: Tile] = [:]
         if smudging && profile.sampleMerged {
             let document = CGRect(x:0,y:0,width:painting.width,height:painting.height)
@@ -882,13 +917,19 @@ final class BrushStroke {
         let cap = brushUnit(profile.dabCap)
         let amount = brushUnit(profile.amount), density = brushUnit(profile.density)
         let smudging = engine.kind == .smudge
+        let water = !isMask && engine.kind == .watercolor
+        let raised = !isMask && engine.kind == .impasto
+        let liquid = profile.waterSettings
+        let wet = brushUnit(liquid.water)
+        let oil = profile.impastoSettings
+        let merged = smudging && profile.sampleMerged
         let colorRate = Float(brushUnit(profile.colorRate) * value(.mixing) * pressure)
         let smudgeLength = brushUnit(profile.smudgeLength)
         func source(_ p: CGPoint) -> SIMD4<Float> {
-            let offset = profile.sampleMerged ? origin : .zero
+            let offset = merged ? origin : .zero
             let x = Int(floor(p.x+offset.x)), y = Int(floor(p.y+offset.y))
             let address = tileAddress(x,y)
-            guard let tile = (profile.sampleMerged ? mergedTiles : sourceTiles)[address.key] else { return .zero }
+            guard let tile = (merged ? mergedTiles : sourceTiles)[address.key] else { return .zero }
             let i = address.index
             return SIMD4(Float(tile.channel(i)),Float(tile.channel(i+1)),Float(tile.channel(i+2)),Float(tile.channel(i+3)))/65535
         }
@@ -902,6 +943,13 @@ final class BrushStroke {
             }
             let carry = Float(smudgeLength*(profile.smudgeMode == .smear ? 0.84 : 0.37))
             centered = centered*(1-carry)+(loadedColors[lane] ?? centered)*carry
+            loadedColors[lane] = centered
+        } else if water || raised {
+            let reach = water ? 0.48+wet*0.44 : 0.45
+            let behind = CGPoint(x:center.x-heading.dx*radius*reach,y:center.y-heading.dy*radius*reach)
+            let pickup = ColorSmudgeEngine.pickup(at:behind,radius:radius*(water ? 0.76 : 0.56),sample:source)
+            let carry: Float = water ? Float(wet*0.73) : Float(brushUnit(oil.pickup)*0.75)
+            centered = pickup*(1-carry)+(loadedColors[lane] ?? pickup)*carry
             loadedColors[lane] = centered
         }
         let foreground = SIMD4(Float(ink.x),Float(ink.y),Float(ink.z),65535)/65535
@@ -925,10 +973,14 @@ final class BrushStroke {
                         if edge <= 0 { continue }
                         let allowed = selection.map { Double($0.coverage(x+Int(origin.x),y+Int(origin.y))) / 255 } ?? 1
                         if allowed == 0 { continue }
+                        let paper = (water || raised || grainStrength > 0) && profile.grain != .none
+                            ? footprint.texture(CGPoint(x:point.x+origin.x,y:point.y+origin.y)) : 0.5
                         if grainStrength > 0 && profile.grain != .none {
-                            let texture = footprint.texture(CGPoint(x:point.x+origin.x,y:point.y+origin.y))
-                            let modulated = (profile.grainMode ?? .multiply).combine(edge,texture)
+                            let modulated = (profile.grainMode ?? .multiply).combine(edge,paper)
                             edge += (modulated-edge)*grainStrength
+                        }
+                        if water && profile.grain != .none {
+                            edge *= 1+(0.5-paper)*brushUnit(liquid.granulation)*1.15
                         }
                         if profile.dual != .none { edge = profile.dualMode.combine(edge,footprint.secondary(tipPoint)) }
                         let index = (y-ty*tileSize)*tileSize+x-tx*tileSize
@@ -959,6 +1011,25 @@ final class BrushStroke {
                                             Float(base?.channel(offset+2) ?? 0),Float(originalAlpha))
                             let updated = laid + old*(1-laid.w/65535)
                             func word(_ index: Int) -> UInt16 { UInt16(clamping:Int(updated[index].rounded())) }
+                            tile.put(SIMD4(word(0),word(1),word(2),word(3)),at:offset)
+                        } else if water || raised {
+                            let previous = SIMD4(Float(base?.channel(offset) ?? 0),Float(base?.channel(offset+1) ?? 0),
+                                                 Float(base?.channel(offset+2) ?? 0),Float(originalAlpha))/65535
+                            let local = source(point)
+                            let picked = centered*0.72+local*0.28
+                            let mixRate = Float(brushUnit(value(.mixing))*(water ? wet*0.58 : brushUnit(oil.pickup)))
+                            let pigmentLoad = Float(water ? brushUnit(liquid.pigment) : 1)
+                            var pigment = foreground*pigmentLoad*(1-mixRate*picked.w)+picked*mixRate
+                            if raised {
+                                let lighting = ImpastoEngine.shade(at:tipPoint,dab:footprint,pressure:pressure,
+                                                                 tilt:dynamics.tiltStrength,paper:paper)
+                                pigment = ImpastoEngine.light(pigment,by:lighting)
+                            }
+                            let lay = pigment*(Float(alpha)/65535)
+                            guard lay.w > 0.00001 else { continue }
+                            let mode = profile.paintBlend ?? .normal
+                            let blended = brushComposite(lay,onto:previous,mode:mode)*65535
+                            func word(_ at: Int) -> UInt16 { UInt16(clamping:Int(blended[at].rounded())) }
                             tile.put(SIMD4(word(0),word(1),word(2),word(3)),at:offset)
                         } else if !eraser, let mode = profile.paintBlend, mode != .normal && mode != .pass && mode != .dissolve {
                             let amount = Float(alpha)/65535

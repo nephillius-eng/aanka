@@ -434,7 +434,8 @@ func runBrushEngineChecks() throws {
 
     var fingerprints = Set<UInt64>()
     let studio = Painting()
-    for engine in StrokeEngine.allCases where ![.smudge,.eraser].contains(engine) {
+    let paintEngines = StrokeEngine.allCases.filter { ![.smudge,.eraser].contains($0) }
+    for engine in paintEngines {
         let layer = PaintLayer(engine.rawValue)
         studio.reset(width:160,height:105,layers:[layer],url:nil,clean:true,depth:16)
         paint(studio,layer,BrushProfile.standard(engine))
@@ -443,7 +444,7 @@ func runBrushEngineChecks() throws {
         studio.undo()
         try check(layer.tiles.isEmpty, "\(engine.rawValue) undo clears the complete stroke")
     }
-    try check(fingerprints.count==8, "Each non-smudge paint engine leaves a distinct footprint")
+    try check(fingerprints.count==paintEngines.count, "Each non-smudge paint engine leaves a distinct footprint")
 
     let air = PaintLayer("Timed Airbrush")
     studio.reset(width:160,height:105,layers:[air],url:nil,clean:true,depth:16)
@@ -1044,4 +1045,94 @@ func runDesktopWorkflowChecks() throws {
         try check(decoded.palette.name == palette.name && decoded.palette.swatches == swatches &&
                   decoded.omitted == 0, "Named swatches survive \\(format.title) exchange")
     }
+}
+
+func runLiveMediaChecks() throws {
+    func check(_ value: @autoclosure () -> Bool,_ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    let drawing = Painting()
+    let layer = PaintLayer("Wet Media")
+    drawing.reset(width:180,height:128,layers:[layer],url:nil,clean:true,depth:16)
+    func pixels(_ region: CGRect) -> [SIMD4<UInt16>] {
+        var values: [SIMD4<UInt16>] = []
+        for y in Int(region.minY)..<Int(region.maxY) {
+            for x in Int(region.minX)..<Int(region.maxX) {
+                let address = tileAddress(x,y)
+                if let tile = layer.tiles[address.key] {
+                    let i = address.index
+                    values.append(SIMD4(tile.channel(i),tile.channel(i+1),tile.channel(i+2),tile.channel(i+3)))
+                } else { values.append(.zero) }
+            }
+        }
+        return values
+    }
+    func makeStroke(_ profile: BrushProfile,color: UInt32,from point: CGPoint,
+                    pressure: Double = 1,tilt: CGVector = .zero) -> BrushStroke {
+        BrushStroke(painting:drawing,layer:layer,
+            settings:BrushSettings(tip:.ink,pigment:Pigment(color),diameter:34,opacity:1,smoothing:0,erasing:false,profile:profile),
+            start:PenSample(point:point,pressure:pressure,tilt:tilt,time:1))
+    }
+    let point = CGPoint(x:70.5,y:52.5)
+    let region = CGRect(x:46,y:28,width:49,height:49)
+    var wash = BrushProfile.standard(.watercolor)
+    wash.waterMedia = WaterMedia(water:0.92,pigment:0.8,granulation:0.68,edgeDarkening:0.7)
+    let wet = makeStroke(wash,color:0x2040B0,from:point)
+    let initial = pixels(region)
+    wet.tickWetMedia(at:1.18)
+    wet.tickWetMedia(at:1.4)
+    wet.tickWetMedia(at:1.70)
+    let bloomed = pixels(region)
+    wet.tickWetMedia(at:2)
+    try check(bloomed == pixels(region) &&
+              bloomed.filter({ $0.w>0 }).count > initial.filter({ $0.w>0 }).count,
+              "Wet contact widens the wash and then stops spreading")
+    wet.finish()
+    drawing.undo()
+    try check(layer.tiles.isEmpty && !drawing.canUndo, "The watercolor bloom is one undoable stroke")
+
+    var dry = wash
+    dry.waterMedia?.water = 0
+    makeStroke(dry,color:0x2040B0,from:point).finish()
+    let dryPaint = pixels(region)
+    drawing.undo()
+    makeStroke(wash,color:0x2040B0,from:point).finish()
+    try check(pixels(region).filter { $0.w>0 }.count > dryPaint.filter { $0.w>0 }.count,
+              "Wet paper carries pigment farther than a dry brush")
+    let textured = pixels(region)
+    drawing.undo()
+    wash.grain = .none
+    makeStroke(wash,color:0x2040B0,from:point).finish()
+    try check(pixels(region) != textured, "The paper texture changes the deposited wash")
+    drawing.undo()
+
+    wash.waterMedia?.pigment = 0
+    makeStroke(wash,color:0xEE0000,from:point).finish()
+    try check(layer.tiles.isEmpty, "Water alone leaves blank paper clear")
+    let underpaint = makeStroke(BrushProfile(),color:0x1058CE,from:point)
+    underpaint.finish()
+    let washOnly = makeStroke(wash,color:0xEE0000,from:point)
+    washOnly.advance(to:PenSample(point:CGPoint(x:99.5,y:52.5),pressure:1,time:1.2),final:true)
+    washOnly.finish()
+    let spread = pixels(CGRect(x:88,y:48,width:17,height:9))
+    try check(spread.contains { $0.w>0 && $0.z>$0.x }, "Water-only painting carries existing blue pigment")
+    drawing.undo()
+    drawing.undo()
+
+    var oil = BrushProfile.standard(.impasto)
+    oil.impastoMedia = ImpastoMedia(thickness:0,pickup:0,ridges:0.75,lightAngle:-45)
+    makeStroke(oil,color:0xBE5C29,from:point).finish()
+    let flat = pixels(region)
+    drawing.undo()
+    oil.impastoMedia?.thickness = 0.95
+    makeStroke(oil,color:0xBE5C29,from:point).finish()
+    let raised = pixels(region)
+    try check(zip(flat,raised).contains { $0.w == $1.w && $0.w > 0 && $0.x != $1.x },
+              "Thickness lights the paint without changing the footprint")
+    drawing.undo()
+    makeStroke(oil,color:0xBE5C29,from:point,tilt:CGVector(dx:0,dy:0.8)).finish()
+    try check(pixels(region) != raised, "Tilt changes the bristle direction")
+    let encoded = try JSONEncoder().encode(oil)
+    let restored = try JSONDecoder().decode(BrushProfile.self,from:encoded)
+    try check(restored == oil, "Impasto controls persist with the brush preset")
 }

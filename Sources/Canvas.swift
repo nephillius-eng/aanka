@@ -816,10 +816,10 @@ final class DrawingView: NSView {
         }
         let symmetry = workspace.snapAssistants && workspace.snapSymmetry ? painting.symmetry : nil
         stroke = BrushStroke(painting:painting, layer:layer, settings:settings, start:first, symmetry:symmetry)
-        if stroke?.isAirbrush == true {
+        if stroke?.usesMediaTimer == true {
             airbrushTimer?.invalidate()
             let timer = Timer(timeInterval: 1.0/30, repeats: true) { [weak self] _ in
-                self?.stroke?.tickAirbrush(at: ProcessInfo.processInfo.systemUptime)
+                self?.stroke?.tickWetMedia(at: ProcessInfo.processInfo.systemUptime)
             }
             airbrushTimer = timer
             RunLoop.main.add(timer, forMode: .common)

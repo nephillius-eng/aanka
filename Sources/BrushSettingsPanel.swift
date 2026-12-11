@@ -54,6 +54,15 @@ struct BrushSettingsPanel: View {
                         design.hardness = standard.hardness
                         design.flow = standard.flow
                     }
+                    if engine == .watercolor || engine == .impasto {
+                        design.wetness = standard.wetness
+                        design.spacing = standard.spacing
+                        design.roundness = standard.roundness
+                        if design.grain == .none {
+                            design.grain = standard.grain
+                            design.grainStrength = standard.grainStrength
+                        }
+                    }
                     workspace.brushProfile = design
                 })) {
                     ForEach(StrokeEngine.allCases) { Text($0.rawValue).tag($0) }
@@ -152,7 +161,7 @@ struct BrushSettingsPanel: View {
     @ViewBuilder private var mediaSection: some View {
         let kind = workspace.brushProfile.engine
         switch kind {
-        case .smudge, .watercolor, .bristle, .hatching, .spray:
+        case .smudge, .watercolor, .impasto, .bristle, .hatching, .spray:
             Divider()
             DisclosureGroup(kind.rawValue,isExpanded:$mediaOpen) {
                 VStack(alignment:.leading,spacing:6) {
@@ -162,7 +171,15 @@ struct BrushSettingsPanel: View {
                         slider("Smudge Length", profile.smudgeLength)
                         slider("Foreground Color Rate", profile.colorRate)
                     } else if kind == .watercolor {
-                        slider("Wet Edge", profile.wetness)
+                        slider("Water",water(\.water))
+                        slider("Pigment Load",water(\.pigment))
+                        slider("Granulation",water(\.granulation))
+                        slider("Edge Darkening",water(\.edgeDarkening))
+                    } else if kind == .impasto {
+                        slider("Paint Thickness",impasto(\.thickness))
+                        slider("Color Pickup",impasto(\.pickup))
+                        slider("Bristle Ridges",impasto(\.ridges))
+                        slider("Light Angle",impasto(\.lightAngle),range:-180...180,degree:true)
                     } else if kind == .spray {
                         slider("Particles", profile.sprayRate)
                     } else {
@@ -173,6 +190,22 @@ struct BrushSettingsPanel: View {
             }
         default: EmptyView()
         }
+    }
+
+    private func water(_ key: WritableKeyPath<WaterMedia,Double>) -> Binding<Double> {
+        Binding(get:{ workspace.brushProfile.waterSettings[keyPath:key] },set:{
+            var settings = workspace.brushProfile.waterSettings
+            settings[keyPath:key] = $0
+            workspace.brushProfile.waterMedia = settings
+        })
+    }
+
+    private func impasto(_ key: WritableKeyPath<ImpastoMedia,Double>) -> Binding<Double> {
+        Binding(get:{ workspace.brushProfile.impastoSettings[keyPath:key] },set:{
+            var settings = workspace.brushProfile.impastoSettings
+            settings[keyPath:key] = $0
+            workspace.brushProfile.impastoMedia = settings
+        })
     }
 
     private func slider(_ label: String, _ binding: Binding<Double>, range: ClosedRange<Double> = 0...1,

@@ -3,6 +3,7 @@ import AppKit
 enum StrokeEngine: String, CaseIterable, Codable, Identifiable {
     case pixel = "Pixel Brush", smudge = "Color Smudge", bristle = "Bristle"
     case airbrush = "Airbrush", eraser = "Eraser", pencil = "Pixel Pencil", watercolor = "Watercolor"
+    case impasto = "Impasto Paint"
     case sketch = "Sketch", hatching = "Hatching", spray = "Particle Spray"
     var id: Self { self }
 
@@ -15,6 +16,7 @@ enum StrokeEngine: String, CaseIterable, Codable, Identifiable {
         case .eraser: "eraser"
         case .pencil: "pencil.tip"
         case .watercolor: "drop"
+        case .impasto: "paintbrush.pointed.fill"
         case .sketch: "scribble"
         case .hatching: "line.3.horizontal.decrease"
         case .spray: "sparkles"
@@ -30,13 +32,14 @@ enum StrokeEngine: String, CaseIterable, Codable, Identifiable {
         case .eraser: 48
         case .pencil: 3
         case .watercolor: 55
+        case .impasto: 38
         case .sketch: 22
         case .hatching: 40
         case .spray: 76
         }
     }
 
-    var buildsPaint: Bool { self == .smudge || self == .airbrush || self == .watercolor || self == .spray }
+    var buildsPaint: Bool { self == .smudge || self == .airbrush || self == .watercolor || self == .impasto || self == .spray }
 }
 
 enum StabilizerKind: String, CaseIterable, Codable, Identifiable {
@@ -204,6 +207,10 @@ struct BrushProfile: Codable, Equatable {
     var sampleMerged = false
     var mediaDensity: Double = 0.5
     var wetness: Double = 0.55
+    var waterMedia: WaterMedia?
+    var impastoMedia: ImpastoMedia?
+    var waterSettings: WaterMedia { waterMedia ?? WaterMedia(water:wetness) }
+    var impastoSettings: ImpastoMedia { impastoMedia ?? ImpastoMedia() }
     var sprayRate: Double = 0.45
     var hatchAngle: Double = 45
 
@@ -228,6 +235,13 @@ struct BrushProfile: Codable, Equatable {
             profile.spacing = 0.2
             profile.grain = .paper
             profile.grainStrength = 0.22
+        case .impasto:
+            profile.hardness = 0.77
+            profile.flow = 0.68
+            profile.spacing = 0.12
+            profile.roundness = 0.62
+            profile.grain = .canvas
+            profile.grainStrength = 0.23
         case .sketch:
             profile.flow = 0.46
             profile.spacing = 0.27
@@ -379,12 +393,14 @@ struct DabFootprint {
     let tip: BrushTip
     let stamp: ImportedBrush?
     let sequence: UInt64
+    var spread = 1.0
     let connections: [CGPoint]
     let particles: [(CGPoint, Double)]
     let bristles: [(CGPoint, Double)]
 
     var bounds: CGRect {
-        var result = CGRect(x:center.x-radius-1,y:center.y-radius-1,width:2*radius+2,height:2*radius+2)
+        let extent = radius*spread
+        var result = CGRect(x:center.x-extent-1,y:center.y-extent-1,width:2*extent+2,height:2*extent+2)
         for point in connections {
             result = result.union(CGRect(x:point.x-radius*0.18-1,y:point.y-radius*0.18-1,
                                          width:radius*0.36+2,height:radius*0.36+2))
@@ -512,13 +528,17 @@ struct WatercolorEngine: BrushEngine {
     let kind = StrokeEngine.watercolor
     func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
         let local = dab.local(p)
-        let distance = hypot(local.x,local.y)
-        guard distance < 1.025 else { return 0 }
-        let wet = brushUnit(dab.profile.wetness)
-        let core = 0.18+(1-distance)*0.34
-        let rim = exp(-pow((distance-0.78)/0.105,2))*wet*0.58
-        let bleed = (0.85+0.15*sin(p.x*1.86+p.y*2.34))*wet
-        return brushUnit((core+rim)*(0.75+0.25*bleed))*dab.radial(distance)
+        let media = dab.profile.waterSettings
+        let wet = brushUnit(media.water)
+        let paperEdge = brushNoise(UInt64(bitPattern:Int64(Int(p.x.rounded(.down))) &* 83492791 ^
+                                                    Int64(Int(p.y.rounded(.down))) &* 2971215073))
+        let radius = 1+wet*(0.13+0.14*paperEdge)
+        let distance = hypot(local.x,local.y)/radius
+        guard distance < 1.02 else { return 0 }
+        let core = 0.19+max(0,1-distance)*0.34
+        let band = (distance-(0.79+wet*0.08))/0.095
+        let rim = exp(-band*band)*brushUnit(media.edgeDarkening)*0.67
+        return brushUnit(core+rim)*dab.radial(distance)
     }
 }
 
@@ -602,6 +622,7 @@ func makeBrushEngine(_ kind: StrokeEngine) -> any BrushEngine {
     case .eraser: EraserEngine()
     case .pencil: PencilEngine()
     case .watercolor: WatercolorEngine()
+    case .impasto: ImpastoEngine()
     case .sketch: SketchEngine()
     case .hatching: HatchingEngine()
     case .spray: SprayEngine()
