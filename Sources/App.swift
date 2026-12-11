@@ -15,6 +15,17 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private var window: NSWindow?
     private var pendingURL: URL?
     private var closing = false
+    private lazy var recovery = try? RecoveryStore()
+    private var recoveryTimer: Timer?
+    private var recoveryStamp: RecoveryStamp?
+    private var recoveryWriting = false
+
+    private struct RecoveryStamp: Equatable {
+        var revisions: [UUID]
+        var pageIDs: [UUID]
+        var pageNames: [String]
+        var selected: UUID?
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -55,6 +66,12 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         window.makeKeyAndOrderFront(nil)
         docks.restore()
         if let pendingURL { open(pendingURL); self.pendingURL = nil }
+        else {
+            DispatchQueue.main.async { [weak self] in self?.offerRecovery(announceEmpty:false) }
+        }
+        recoveryTimer = Timer.scheduledTimer(withTimeInterval:30,repeats:true) { [weak self] _ in
+            self?.checkpointRecovery()
+        }
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.async { [weak self] in self?.workspace.canvas?.fit() }
     }
@@ -73,6 +90,8 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func applicationWillTerminate(_ notification: Notification) {
         if let tabletMonitor { NSEvent.removeMonitor(tabletMonitor) }
+        recoveryTimer?.invalidate()
+        recovery?.finish()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -100,6 +119,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let file = menu("File", in: bar)
         item("New Drawing…", #selector(newDrawing), command: .new, in: file)
         item("Open…", #selector(openDrawing), command: .open, in: file)
+        item("Recover Last Session…", #selector(recoverLastSession), in:file)
         item("Start Book from Drawing", #selector(startBook), in: file)
         item("Add Blank Page", #selector(addPage), in: file)
         item("Import Drawing as Page…", #selector(importBookPage), in: file)
@@ -141,6 +161,8 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         correction.submenu = correctionMenu
         layer.addItem(correction)
         item("Edit Adjustment…", #selector(editAdjustmentCommand), in:layer)
+        item("Add Fill Layer…", #selector(addFillLayer), in:layer)
+        item("Edit Fill Layer…", #selector(editSelectedFillLayer), in:layer)
         item("Edit Text Layer…", #selector(editActiveText), in: layer)
         item("Rasterize Text Layer", #selector(rasterizeActiveText), in: layer)
         item("Duplicate Layer", #selector(duplicateLayer), in: layer)
@@ -420,6 +442,45 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         painting.change(layer,\.adjustment,draft.settings,action:"Edit Adjustment")
     }
 
+    @objc func addFillLayer() {
+        workspace.canvas?.discardTransform()
+        workspace.canvas?.commitStroke()
+        let foreground = UInt32(workspace.pigment.hex,radix:16) ?? 0
+        let background = UInt32(workspace.alternate.hex,radix:16) ?? 0xFFFFFF
+        let start = LayerFill(kind:.solid,foreground:foreground,background:background)
+        guard let fill = chooseLayerFill(start,title:"Add Fill Layer") else { return }
+        let layer = PaintLayer(fill.kind.rawValue,kind:.fill)
+        layer.fill = fill
+        painting.addLayer(layer,kind:.fill)
+    }
+
+    @objc private func editSelectedFillLayer() {
+        if let layer = painting.activeLayer { editFillLayer(layer) }
+    }
+
+    func editFillLayer(_ layer: PaintLayer) {
+        guard let fill = layer.fill,painting.editable(layer),
+              let updated = chooseLayerFill(fill,title:"Edit Fill Layer") else { return }
+        painting.change(layer,\.fill,updated,action:"Edit Fill Layer")
+    }
+
+    private func chooseLayerFill(_ fill: LayerFill,title: String) -> LayerFill? {
+        let draft = FillDraft(fill)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.addButton(withTitle:"Apply")
+        alert.addButton(withTitle:"Cancel")
+        let view = NSHostingView(rootView:FillEditor(draft:draft))
+        view.setFrameSize(CGSize(width:270,height:127))
+        alert.accessoryView = view
+        let colors = NSColorPanel.shared
+        let previous = colors.worksWhenModal
+        colors.worksWhenModal = true
+        defer { colors.worksWhenModal = previous }
+        guard alert.runModal() == .alertFirstButtonReturn,draft.settings.valid else { return nil }
+        return draft.settings
+    }
+
     @objc private func duplicateLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.duplicateLayer() }
     @objc private func deleteLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.removeLayer() }
     @objc private func fit() { workspace.canvas?.fit() }
@@ -645,8 +706,8 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         workspace.canvas?.discardTransform()
         workspace.canvas?.finishPath(closed: false)
         workspace.canvas?.commitStroke()
-        if painting.layers.contains(where:{ $0.kind == .adjustment }) {
-            guard confirm("Export a flattened PSD copy?",details:"This preserves the rendered adjustments in a single raster layer. Save an Aanka drawing to retain editable layers.",
+        if painting.layers.contains(where:{ $0.kind == .adjustment || $0.kind == .fill }) {
+            guard confirm("Export a flattened PSD copy?",details:"This preserves rendered fills and adjustments in a single raster layer. Save an Aanka drawing to retain editable layers.",
                           button:"Export Flattened PSD"),
                   let url = exportLocation(type:psdType,extension:"psd") else { return }
             do { try PSDCodec.write(painting.flattenedForExchange(),to:url) }
@@ -678,7 +739,9 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         var warnings: [String] = []
         if painting.layers.contains(where: { $0.lettering != nil }) { warnings.append("Text layers will be omitted.") }
-        if painting.layers.contains(where: { $0.kind == .adjustment }) { warnings.append("Color adjustments apply only to rendered exports.") }
+        if painting.layers.contains(where: { $0.kind == .adjustment || $0.kind == .fill }) {
+            warnings.append("Live fills and color adjustments apply only to rendered exports.")
+        }
         if painting.layers.contains(where: { $0.kind == .raster && !$0.tiles.isEmpty }) { warnings.append("Raster layers will be omitted.") }
         if painting.layers.contains(where: { $0.kind != .raster && ($0.mask != nil || $0.clipped || ($0.blend != .normal && $0.blend != .pass)) }) {
             warnings.append("Raster masks, clipping, and blend modes will be omitted.")
@@ -875,6 +938,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             workspace.pages.forEach { $0.painting.markPageSaved() }
             workspace.bookURL = url
             workspace.bookStructureChanged = false
+            clearRecovery()
             return true
         } catch { present(error); return false }
     }
@@ -898,6 +962,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         do {
             try DrawingFiles.save(painting, to: url)
             painting.markSaved(url)
+            clearRecovery()
             return true
         } catch {
             present(error)
@@ -923,10 +988,80 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         catch { present(error) }
     }
 
+    @objc private func recoverLastSession() { offerRecovery(announceEmpty:true) }
+
+    private var hasUnsavedWork: Bool {
+        workspace.pages.isEmpty ? painting.modified :
+            workspace.bookStructureChanged || workspace.pages.contains { $0.painting.modified }
+    }
+
+    private var currentRecoveryStamp: RecoveryStamp {
+        let pages = workspace.pages
+        return RecoveryStamp(revisions:pages.isEmpty ? [painting.revision] : pages.map { $0.painting.revision },
+            pageIDs:pages.map(\.id),pageNames:pages.map(\.name),selected:workspace.activePage)
+    }
+
+    private func checkpointRecovery() {
+        guard let recovery, !recoveryWriting, !closing, NSApp.modalWindow == nil else { return }
+        guard hasUnsavedWork else {
+            if recoveryStamp != nil { clearRecovery() }
+            return
+        }
+        guard workspace.canvas?.isEditingForRecovery != true else { return }
+        let stamp = currentRecoveryStamp
+        guard recoveryStamp != stamp else { return }
+        let snapshot: RecoverySnapshot = workspace.pages.isEmpty ? .drawing(painting.recoveryCopy()) :
+            .book(workspace.pages.map { BookPage(id:$0.id,name:$0.name,painting:$0.painting.recoveryCopy()) },
+                  selected:workspace.activePage)
+        recoveryWriting = true
+        recoveryStamp = stamp
+        recovery.checkpoint(snapshot) { [weak self] saved in
+            guard let self else { return }
+            self.recoveryWriting = false
+            if !saved && self.recoveryStamp == stamp { self.recoveryStamp = nil }
+        }
+    }
+
+    private func clearRecovery() {
+        recoveryStamp = nil
+        recovery?.clear()
+    }
+
+    private func offerRecovery(announceEmpty: Bool) {
+        guard let recovery, let candidate = recovery.latest() else {
+            if announceEmpty { report("No Recoverable Session",details:"Aanka found no checkpoint from a closed session.") }
+            return
+        }
+        let title = candidate.isBook ? "Recover Unsaved Book?" : "Recover Unsaved Drawing?"
+        let date = candidate.modified.formatted(date:.abbreviated,time:.shortened)
+        guard confirm(title,details:"Aanka found a checkpoint saved on \(date). It opens as an unsaved copy.",
+                      button:"Recover") else { return }
+        finishPageEditing()
+        guard confirmReplacement() else { return }
+        do {
+            if candidate.isBook {
+                let book = try BookFiles.load(candidate.url)
+                try recovery.adopt(candidate)
+                workspace.pages = book.pages
+                workspace.bookURL = nil
+                workspace.bookStructureChanged = true
+                workspace.activePage = nil
+                if let page = book.pages.first(where:{ $0.id == book.selected }) ?? book.pages.first {
+                    selectPage(page.id)
+                }
+            } else {
+                let drawing = try DrawingFiles.load(candidate.url)
+                try recovery.adopt(candidate)
+                leaveBook()
+                painting.install(drawing,clean:false)
+            }
+            recoveryStamp = currentRecoveryStamp
+        } catch { present(error) }
+    }
+
     private func confirmReplacement() -> Bool {
         let isBook = !workspace.pages.isEmpty
-        let changed = isBook ? workspace.bookStructureChanged || workspace.pages.contains(where:{ $0.painting.modified }) : painting.modified
-        guard changed else { return true }
+        guard hasUnsavedWork else { return true }
         let title = isBook ? workspace.bookURL?.deletingPathExtension().lastPathComponent ?? "Untitled Book" : painting.title
         let alert = NSAlert()
         alert.messageText = "Save changes to “\(title)”?"
@@ -936,7 +1071,9 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         alert.addButton(withTitle: "Discard Changes")
         switch alert.runModal() {
         case .alertFirstButtonReturn: return save(chooseLocation: false)
-        case .alertThirdButtonReturn: return true
+        case .alertThirdButtonReturn:
+            clearRecovery()
+            return true
         default: return false
         }
     }
@@ -947,6 +1084,8 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 extension AankaDelegate: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(editSelectedFillLayer):
+            return painting.activeLayer.map { $0.fill != nil && painting.editable($0) } ?? false
         case #selector(quickMask): menuItem.state = workspace.quickMask ? .on : .off; return true
         case #selector(deselect), #selector(refineSelection(_:)), #selector(clearSelectedPixels): return painting.selection != nil
         case #selector(saveSelection): return painting.selection?.isEmpty == false

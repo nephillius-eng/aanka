@@ -1501,3 +1501,49 @@ func runNativeEngineIntegrationChecks() throws {
     try check(selected?.coverage(63,20) == 255 && selected?.coverage(65,20) == 0,
               "Native color selection reads a shifted layer correctly across tile boundaries")
 }
+
+func runFillAndRecoveryChecks() throws {
+    func check(_ passed: Bool, _ message: String) throws {
+        if !passed { throw TestFailure(description:message) }
+    }
+
+    let painting = Painting()
+    let layer = PaintLayer("Gradient",kind:.fill)
+    layer.fill = LayerFill(kind:.linear,foreground:0xFF0000,background:0,transparent:true)
+    painting.reset(width:132,height:85,layers:[layer],url:nil,clean:false,depth:16)
+    let left = tileAddress(0,40), right = tileAddress(131,40)
+    let nearAlpha = painting.renderedTile(left.key)?.channel(left.index+3) ?? 0
+    let farAlpha = painting.renderedTile(right.key)?.channel(right.index+3) ?? 65535
+    try check(nearAlpha > 65000 && farAlpha < 300,"A transparent fill fades across tile boundaries")
+    let mask = SelectionMask.shape(CGPath(rect:CGRect(x:64,y:0,width:68,height:85),transform:nil),
+                                   width:132,height:85)
+    painting.setSelection(mask,action:"Select right side")
+    painting.addSelectionMask(layer)
+    try check((painting.renderedTile(left.key)?.channel(left.index+3) ?? 0) == 0,
+              "A selection mask limits generated fill coverage")
+
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:root) }
+    var writer: RecoveryStore? = try RecoveryStore(root:root)
+    let scanner = try RecoveryStore(root:root)
+    var finished: Bool?
+    let page = BookPage(id:UUID(),name:"Gradient Page",painting:painting.recoveryCopy())
+    writer?.checkpoint(.book([page],selected:page.id)) { finished = $0 }
+    let deadline = Date().addingTimeInterval(5)
+    while finished == nil && Date() < deadline {
+        RunLoop.current.run(until:Date().addingTimeInterval(0.01))
+    }
+    try check(finished == true,"Recovery checkpoint completed")
+    try check(scanner.latest() == nil,"A live session's checkpoint is excluded from recovery")
+    writer = nil
+    guard let candidate = scanner.latest() else { throw TestFailure(description:"Closed session checkpoint missing") }
+    let book = try BookFiles.load(candidate.url)
+    let recovered = book.pages.first?.painting.layers.first
+    try check(candidate.isBook && book.selected == page.id && recovered?.fill == layer.fill &&
+              recovered?.tiles.isEmpty == true && recovered?.mask != nil,
+              "Recovery preserves the active page, editable fill, and mask without storing raster pixels")
+    try scanner.adopt(candidate)
+    try check(!FileManager.default.fileExists(atPath:candidate.url.path),
+              "Adopting a recovered book removes the previous checkpoint")
+    scanner.finish()
+}

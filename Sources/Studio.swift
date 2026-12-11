@@ -697,11 +697,13 @@ struct Studio: View {
                 Spacer()
                 icon("plus", "Add Raster Layer") { actions.addLayer() }.frame(width: 20)
                 Menu {
+                    Button("Add Fill Layer…") { actions.addFillLayer() }
+                    Divider()
                     ForEach(AdjustmentKind.allCases) { kind in
                         Button(kind.rawValue) { actions.addAdjustment(kind) }
                     }
                 } label: { Image(systemName:"circle.lefthalf.filled") }
-                    .menuStyle(.borderlessButton).fixedSize().help("Add Adjustment")
+                    .menuStyle(.borderlessButton).fixedSize().help("Add Fill or Adjustment Layer")
                 icon("folder.badge.plus", "Add Group") { actions.addGroup() }.frame(width: 20)
                 icon("point.topleft.down.to.point.bottomright.curvepath", "Add Vector Layer") { actions.addVectorLayer() }.frame(width: 20)
                 icon("rectangle.inset.filled", "Add Layer Mask") {
@@ -714,11 +716,14 @@ struct Studio: View {
                         actions.editAdjustment(layer)
                     }.disabled(!painting.editable(layer))
                 } else {
-                Picker("Blend mode", selection: Binding(get: { layer.blend }, set: {
-                    painting.change(layer, \.blend, $0, action: "Set Blend Mode")
-                })) {
-                    ForEach(LayerBlend.allCases.filter { $0 != .pass || layer.kind == .group }, id: \.self) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().frame(maxWidth: .infinity)
+                    if layer.kind == .fill {
+                        Button("Edit Fill…") { actions.editFillLayer(layer) }.disabled(!painting.editable(layer))
+                    }
+                    Picker("Blend mode", selection: Binding(get: { layer.blend }, set: {
+                        painting.change(layer, \.blend, $0, action: "Set Blend Mode")
+                    })) {
+                        ForEach(LayerBlend.allCases.filter { $0 != .pass || layer.kind == .group }, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().frame(maxWidth: .infinity)
                 }
                 valueSlider("Opacity", value: Binding(get: { layer.opacity }, set: { painting.preview(layer, \.opacity, $0) }),
                             range: 0...1, step: 0.01, display: "\(Int((layer.opacity * 100).rounded()))%") { editing in
@@ -774,6 +779,8 @@ struct Studio: View {
                     HStack(spacing: 5) {
                         if layer.kind == .adjustment {
                             Image(systemName:"circle.lefthalf.filled")
+                        } else if layer.kind == .fill {
+                            Image(systemName:"paintpalette")
                         } else if layer.kind != .raster {
                             Image(systemName: layer.kind == .group ? "folder" : layer.kind == .text ? "textformat" : "point.topleft.down.to.point.bottomright.curvepath")
                         }
@@ -806,6 +813,9 @@ struct Studio: View {
                 }
                 .contextMenu {
                     Button("Rename") { rename(layer) }
+                    if layer.kind == .fill {
+                        Button("Edit Fill…") { actions.editFillLayer(layer) }.disabled(!painting.editable(layer))
+                    }
                     if layer.kind == .adjustment {
                         Button("Edit Adjustment…") { actions.editAdjustment(layer) }.disabled(!painting.editable(layer))
                     }

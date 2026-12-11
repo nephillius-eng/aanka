@@ -21,6 +21,7 @@ if CommandLine.arguments.contains("--self-test") {
         try runBrushSpacingAndDensityChecks()
         try runStudioCorrectionChecks()
         try runNativeEngineIntegrationChecks()
+        try runFillAndRecoveryChecks()
         if let index = CommandLine.arguments.firstIndex(of:"--sut-fixtures"),
            CommandLine.arguments.indices.contains(index+1) {
             try runSUTChecks(fixtures:URL(fileURLWithPath:CommandLine.arguments[index+1]))

@@ -31,3 +31,12 @@ AankaRGBA16 aanka_paint_pixel(AankaRGBA16 under, AankaRGBA color, float opacity,
             pack(color.b * opacity * strength + under.b * old),
             alpha_lock ? under.a : pack(source_alpha * strength + under.a * old)};
 }
+
+void aanka_render_gradient(AankaGradient gradient, int32_t x, int32_t y,
+                           size_t width, size_t height, AankaRGBA *pixels) {
+    for (size_t row = 0; row < height; ++row) {
+        for (size_t column = 0; column < width; ++column) {
+            pixels[row * width + column] = aanka_gradient_sample(gradient,x + column * 1.0 + 0.5,y + row * 1.0 + 0.5);
+        }
+    }
+}

@@ -143,7 +143,7 @@ enum LayerBlend: String, Codable, CaseIterable {
     }
 }
 
-enum LayerKind: String, Codable { case raster, vector, group, text, adjustment }
+enum LayerKind: String, Codable { case raster, vector, group, text, adjustment, fill }
 enum LayerLabel: String, Codable, CaseIterable { case none, red, orange, yellow, green, blue, violet, gray }
 
 final class PaintLayer: Identifiable {
@@ -161,6 +161,7 @@ final class PaintLayer: Identifiable {
     var rulerInsideMask = false
     var vectorMask: [VectorPath]?
     var adjustment: LayerAdjustment?
+    var fill: LayerFill?
     var maskEnabled = true
     var maskLinked = true
     var opacity = 1.0
@@ -185,8 +186,8 @@ final class PaintLayer: Identifiable {
         if kind == .group { blend = .pass }
     }
 
-    func duplicate(parent: UUID?, rename: Bool) -> PaintLayer {
-        let copy = PaintLayer(rename ? name + " copy" : name, kind: kind)
+    func duplicate(parent: UUID?, rename: Bool, id: UUID = UUID(), includeRuler: Bool = false) -> PaintLayer {
+        let copy = PaintLayer(rename ? name + " copy" : name, kind: kind,id:id)
         copy.parent = parent
         copy.visible = visible
         copy.locked = locked
@@ -195,8 +196,10 @@ final class PaintLayer: Identifiable {
         copy.draftLayer = draftLayer
         copy.referenceLayer = referenceLayer
         copy.rulerInsideMask = rulerInsideMask
+        if includeRuler { copy.rulerScope = rulerScope }
         copy.vectorMask = vectorMask
         copy.adjustment = adjustment
+        copy.fill = fill
         copy.maskEnabled = maskEnabled
         copy.maskLinked = maskLinked
         copy.opacity = opacity
@@ -993,6 +996,8 @@ final class BrushStroke {
         if smudging && profile.sampleMerged && !changed.isEmpty { flush() }
     }
 
+    private var dabCoverage = [Double](repeating:0,count:tileSize*tileSize)
+
     private func paintDab(_ footprint: DabFootprint, radius: Double, dynamics: DabDynamics, pressureTaper: Double,
                           densityScale: Double, transform: CGAffineTransform, lane: Int,
                           sourceTiles: [TileKey:Tile], mergedTiles: [TileKey:Tile]) {
@@ -1059,6 +1064,7 @@ final class BrushStroke {
         let brightness = Double(ink.x)*0.2126 + Double(ink.y)*0.7152 + Double(ink.z)*0.0722
         let maskLevel = eraser ? layer.maskDefault : UInt16(clamping:Int(brightness.rounded()))
         let first = tileAddress(x0,y0).key,last = tileAddress(x1,y1).key
+        let dab = footprint.nativeDab(for:engine.kind,inverse:lane == 0 ? .identity : inverse)
         for ty in first.y...last.y {
             for tx in first.x...last.x {
                 let key = TileKey(x:tx,y:ty)
@@ -1068,11 +1074,19 @@ final class BrushStroke {
                 var tile = current ?? blankTile()
                 var peak = buildsPaint ? [] : coverage.removeValue(forKey:key) ?? [UInt16](repeating:0,count:tileSize*tileSize)
                 var dirty = false
-                for y in max(y0,ty*tileSize)...min(y1,(ty+1)*tileSize-1) {
-                    for x in max(x0,tx*tileSize)...min(x1,(tx+1)*tileSize-1) {
+                let left = max(x0,tx*tileSize), top = max(y0,ty*tileSize)
+                let right = min(x1,(tx+1)*tileSize-1), bottom = min(y1,(ty+1)*tileSize-1)
+                let width = right-left+1, height = bottom-top+1
+                if let dab {
+                    footprint.readNativeTip { tip in
+                        aanka_sample_dab(dab,tip,Int32(left),Int32(top),width,height,&dabCoverage)
+                    }
+                }
+                for y in top...bottom {
+                    for x in left...right {
                         let point = CGPoint(x:Double(x)+0.5,y:Double(y)+0.5)
                         let tipPoint = lane == 0 ? point : point.applying(inverse)
-                        var edge = engine.coverage(tipPoint,dab:footprint)
+                        var edge = dab != nil ? dabCoverage[(y-top)*width+x-left] : engine.coverage(tipPoint,dab:footprint)
                         if edge <= 0 { continue }
                         let allowed = selection.map { Double($0.coverage(x+Int(origin.x),y+Int(origin.y))) / 255 } ?? 1
                         if allowed == 0 { continue }

@@ -135,6 +135,7 @@ struct TileCompositor {
 
     private func content(_ layer: PaintLayer, origin: CGPoint) -> [Pixel]? {
         if layer.kind == .adjustment { return nil }
+        if let fill = layer.fill,layer.kind == .fill { return fillPixels(fill,origin:origin) }
         if layer.kind == .group {
             var result = clearTile
             stack(painting.children(of: layer.id), parentOrigin: origin, over: &result)
@@ -165,6 +166,22 @@ struct TileCompositor {
             }
         }
         return result
+    }
+
+    private func fillPixels(_ fill: LayerFill,origin: CGPoint) -> [Pixel]? {
+        let area = CGRect(x:origin.x,y:origin.y,width:CGFloat(painting.width),height:CGFloat(painting.height))
+        guard area.intersects(key.rect) else { return nil }
+        let gradient = fill.gradient(in:area,space:painting.colorSpace)
+        var pixels = clearTile
+        aanka_render_gradient(gradient,Int32(key.x*tileSize),Int32(key.y*tileSize),tileSize,tileSize,&pixels)
+        if !area.contains(key.rect) {
+            for index in pixels.indices {
+                let point = CGPoint(x:key.rect.minX+Double(index%tileSize)+0.5,
+                                    y:key.rect.minY+Double(index/tileSize)+0.5)
+                if !area.contains(point) { pixels[index] = Pixel() }
+            }
+        }
+        return pixels
     }
 
     private func vectorPixels(_ layer: PaintLayer, origin: CGPoint) -> [Pixel]? {

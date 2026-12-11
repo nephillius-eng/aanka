@@ -122,6 +122,29 @@ void transforms() {
     check(!aanka_transform_create(source, crossing, 4), "Crossed projective corners are rejected");
 }
 
+void brush_dabs() {
+    const AankaDab dab{{1, 1}, 1, 1, 0, 1, 1, AANKA_DAB_CRISP, AANKA_DAB_ROUND,
+                      {1, 0, 0, 1, 0, 0}};
+    const uint16_t samples[] = {65535, 0, 32768, 16384};
+    double tile[4]{};
+    aanka_sample_dab(dab, {samples, 2, 2, 1, true, false}, 0, 0, 2, 2, tile);
+    check(tile[0] == 0 && tile[1] == 1 && tile[2] == 16384.0 / 65535 && tile[3] == 32768.0 / 65535,
+          "Sampled dabs preserve 16-bit coverage and reflect tip coordinates");
+
+    auto translated = dab;
+    translated.inverse.tx = -1;
+    aanka_sample_dab(translated, {}, 0, 0, 2, 2, tile);
+    check(tile[0] == 0 && tile[1] == 1 && tile[2] == 0 && tile[3] == 1,
+          "Procedural dabs sample through the inverse symmetry transform");
+
+    auto square = dab;
+    square.radius = 0.6;
+    square.style = AANKA_DAB_SQUARE;
+    aanka_sample_dab(square, {}, 0, 0, 2, 2, tile);
+    check(tile[0] == 1 && tile[1] == 1 && tile[2] == 1 && tile[3] == 1,
+          "The pixel pencil retains sharp square corners");
+}
+
 void stabilization() {
     AankaStrokeFilter state{};
     aanka_stroke_begin(&state, {0, 0, 0.25, 1});
@@ -141,5 +164,6 @@ int main() {
     adjustments();
     stabilization();
     raster_tools();
+    brush_dabs();
     transforms();
 }

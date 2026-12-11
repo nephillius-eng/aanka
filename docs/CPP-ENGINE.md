@@ -1,6 +1,6 @@
 # Aanka C++ engine migration
 
-The macOS preview uses a C++20 engine with a C interface. The installed Aanka 0.7.0 release remains a separate app. The preview opens existing drawings and books and stores adjustments as editable native layers. Documents with adjustment layers require the preview or a later build that understands those layers.
+Aanka 0.8.0 uses a C++20 engine with a C interface. It opens existing drawings and books and stores adjustments and generated fills as editable layers. Documents that use these layers require Aanka 0.8.0 or later.
 
 ## Source map
 
@@ -9,7 +9,8 @@ The macOS preview uses a C++20 engine with a C interface. The installed Aanka 0.
 | Premultiplied 8/16-bit tile output, blend math, masked and clipped layers, pass-through groups | `Engine/Compositor.cpp` |
 | Position and pressure filtering, sample timing, pen-lift response | `Engine/Stabilizer.cpp` |
 | Four-connected color flood and disconnected Color Range | `Engine/Selection.cpp` |
-| Linear/radial gradients and alpha-locked pixel painting | `Engine/RasterPaint.cpp` |
+| Brush tip coverage, including grayscale sampled tips and procedural edges | `Engine/Dab.cpp` |
+| Linear/radial gradients, generated fills, and alpha-locked pixel painting | `Engine/RasterPaint.cpp` |
 | Projective and mesh transform geometry | `Engine/Transform.cpp` |
 | Brightness/Contrast, Levels, Hue/Saturation, Grayscale, Invert, Curves | `Engine/Adjustments.cpp` |
 | AppKit and Core Graphics boundary for path mask rasterization | `Platform/macOS/AankaBridge.mm` |
@@ -25,8 +26,8 @@ From the Aanka repository directory:
 cmake -S Engine -B ../work/aanka-engine-cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build ../work/aanka-engine-cmake
 ctest --test-dir ../work/aanka-engine-cmake --output-on-failure
-./build.sh "$(pwd)/../outputs/Aanka C++ Engine Preview.app"
-"../outputs/Aanka C++ Engine Preview.app/Contents/MacOS/Aanka" --self-test
+./build.sh "$(pwd)/../outputs/Aanka 0.8.0.app"
+"../outputs/Aanka 0.8.0.app/Contents/MacOS/Aanka" --self-test
 ```
 
 The macOS build compiles the C++ and Objective-C++ sources with Xcode’s Clang and links the objects into the app. The app self-test exercises the same engine through layers, masks, brush input, drawing tools, and native-file handling. Pass `--fixtures` for ABR and PSD checks and `--sut-fixtures` for the three known local Clip Studio Paint presets.
@@ -37,4 +38,4 @@ Choose **Layer → Add Adjustment** or the half-filled circle in the Layers dock
 
 ## Remaining ports
 
-The brush engines still place dabs through the Swift stroke pipeline. The viewport, document graph, transform editor, text and vector editing, brush import, native persistence, and PSD bridge remain in the existing host. The next ports should move dab evaluation and transform resampling into the tested boundary, then move the rest of transform resampling and separate the document model from the UI. Animation, comic production, 3D paint, and extended interchange each require their own data models and verification. Java would be part of an Android platform build.
+The Swift stroke pipeline places dabs and supplies tip dynamics and texture. C++ evaluates standard dab coverage in batches. Wet-media behavior, final per-dab compositing, the viewport, document graph, transform editor, text and vector editing, import, and persistence remain in the host. Animation, comic production, 3D paint, and extended interchange each require their own data models and verification. Java would be part of an Android platform build.

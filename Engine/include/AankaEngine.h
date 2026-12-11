@@ -92,7 +92,40 @@ typedef struct {
 } AankaGradient;
 
 AankaRGBA aanka_gradient_sample(AankaGradient gradient, double x, double y);
+void aanka_render_gradient(AankaGradient gradient, int32_t x, int32_t y,
+                           size_t width, size_t height, AankaRGBA *pixels);
 AankaRGBA16 aanka_paint_pixel(AankaRGBA16 under, AankaRGBA color, float opacity, bool alpha_lock);
+
+#define AANKA_DAB_CRISP 0
+#define AANKA_DAB_STANDARD 1
+#define AANKA_DAB_SMOOTH 2
+#define AANKA_DAB_ROUND 0
+#define AANKA_DAB_WASH 1
+#define AANKA_DAB_MARKER 2
+#define AANKA_DAB_PENCIL 3
+#define AANKA_DAB_SQUARE 4
+
+typedef struct {
+    double a, b, c, d, tx, ty;
+} AankaAffine;
+
+typedef struct {
+    AankaPoint center;
+    double radius, cosine, sine, roundness, hardness;
+    int32_t edge, style;
+    AankaAffine inverse;
+} AankaDab;
+
+typedef struct {
+    const uint16_t *samples;
+    int32_t width, height;
+    double roundness;
+    bool flip_x, flip_y;
+} AankaBrushTip;
+
+// The caller owns the coverage array and any optional tip samples.
+void aanka_sample_dab(AankaDab dab, AankaBrushTip tip, int32_t left, int32_t top,
+                      size_t width, size_t height, double *coverage);
 
 #define AANKA_STABILIZER_NONE 0
 #define AANKA_STABILIZER_EXPONENTIAL 1

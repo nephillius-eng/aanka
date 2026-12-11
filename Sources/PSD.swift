@@ -224,8 +224,8 @@ enum PSDCodec {
     }
 
     static func write(_ painting: Painting, to url: URL) throws {
-        guard !painting.layers.contains(where:{ $0.kind == .adjustment }) else {
-            throw BinaryError.unsupported("Render adjustment layers into a flattened PSD copy first.")
+        guard !painting.layers.contains(where:{ $0.kind == .adjustment || $0.kind == .fill }) else {
+            throw BinaryError.unsupported("Render live fill and adjustment layers into a flattened PSD copy first.")
         }
         try workingDirectory { directory in
             var rows: [PSDLayer] = []

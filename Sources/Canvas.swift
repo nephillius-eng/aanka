@@ -338,6 +338,12 @@ final class DrawingView: NSView {
     let workspace: Workspace
     let painting: Painting
     private var stroke: BrushStroke?
+
+    var isEditingForRecovery: Bool {
+        stroke != nil || transformSession != nil || editingNode != nil || !moving.isEmpty ||
+        quickStroke != nil || !penNodes.isEmpty || paintToolDrag != nil ||
+        geometricDrag != nil || perspectiveDrag != nil || symmetryDrag != nil || guideDrag != nil
+    }
     private var airbrushTimer: Timer?
     private var pan = CGPoint.zero
     private var zoom = 1.0

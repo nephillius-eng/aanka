@@ -29,7 +29,7 @@ From the repository root, run:
 
 ```sh
 ./build.sh
-../outputs/"Aanka 0.7.0.app"/Contents/MacOS/Aanka --self-test
+../outputs/"Aanka 0.8.0.app"/Contents/MacOS/Aanka --self-test
 ```
 
 The default output name follows `CFBundleShortVersionString` in `Info.plist`. An absolute output path is accepted as the first argument. Set `AANKA_SKIP_PSD_RUNTIME=1` for a Swift-only diagnostic build without the layered PSD runtime.
@@ -37,7 +37,7 @@ The default output name follows `CFBundleShortVersionString` in `Info.plist`. An
 ## Verify a candidate
 
 ```sh
-app="../outputs/Aanka 0.7.0.app"
+app="../outputs/Aanka 0.8.0.app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/Aanka" --self-test
 "$app/Contents/MacOS/Aanka" --self-test --fixtures /absolute/path/to/fixtures
@@ -65,3 +65,4 @@ The Drive archive is a restorable copy of build artifacts. Git remains the sourc
 | 0.4–0.4.1 | Brush previews, brush settings, and tablet checks. Perspective, symmetry, fisheye, geometric ruler, and lettering work followed as previews. |
 | 0.5–0.6 | Color workflow, precise scaling, multi-page books, and live watercolor and impasto. |
 | 0.7.0 | Consolidates the tool workspace, brush-engine, and Studio previews into a stable-numbered release. Adds native SUT import, a rebuilt brush editor, stronger stabilization, grain and curve controls, and layer roles and masks. |
+| 0.8.0 | Ships the C++ raster backend, batched brush dabs, six adjustment types, generated fill layers, and crash recovery for drawings and books. |
