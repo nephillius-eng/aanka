@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <cstring>
+#include <unistd.h>
 
 namespace {
 void check(bool condition, const char *message) {
@@ -14,6 +16,74 @@ void check(bool condition, const char *message) {
 
 bool close(float a, float b) {
     return std::abs(a - b) < 0.00001f;
+}
+
+void native_archive() {
+    char path[] = "/tmp/aanka-archive-check.XXXXXX";
+    const int fd = mkstemp(path);
+    check(fd >= 0,"Create a temporary archive");
+    ::close(fd);
+    const uint8_t document[] = {1,2,128,255,3};
+    auto *writer = aanka_archive_writer(path);
+    check(writer && aanka_archive_add(writer,"drawing.json",document,sizeof document) &&
+          aanka_archive_add(writer,"metadata.json",nullptr,0) && aanka_archive_close(writer),
+          "Write a drawing with two archive members");
+    void *data = nullptr;
+    size_t size = 0;
+    check(aanka_archive_read(path,"drawing.json",3,&data,&size) == AANKA_ARCHIVE_LIMIT && !data,
+          "Archive read enforces expanded member limits");
+    check(aanka_archive_read(path,"drawing.json",sizeof document,&data,&size) == AANKA_ARCHIVE_OK &&
+          size == sizeof document && std::memcmp(data,document,size) == 0,"Round-trip drawing bytes");
+    aanka_archive_release(data);
+    check(aanka_archive_read(path,"missing.json",4096,&data,&size) == AANKA_ARCHIVE_INVALID && !data,
+          "Reject missing required members");
+    unlink(path);
+}
+
+void stroke_input() {
+    AankaTabletContact tablet{};
+    aanka_tablet_reset_readings(&tablet);
+    const auto start = aanka_normalize_pen({0,0,0.2,2,-2,1});
+    aanka_tablet_begin(&tablet,3,start);
+    check(start.tilt_x == 1 && start.tilt_y == -1 && tablet.count == 1 &&
+          !aanka_tablet_advance(&tablet,3,start) && !aanka_tablet_advance(&tablet,2,start),
+          "Normalize tilt and suppress duplicates and unrelated devices");
+    const AankaPoint curve[] = {{0,0},{0.2,0.7},{1,1}};
+    check(std::abs(aanka_transfer_curve(curve,3,true,0.2)-0.7) < 0.000001,
+          "Pressure curve hits its authored knot");
+    struct Marks { std::array<AankaPenPoint,4> samples{}; int count = 0; } marks;
+    const auto path = aanka_resample_stroke({{1,0},3,false},start,{10,0,0.8,0,0,2},0,false,false,&marks,nullptr,
+        [](void *context,AankaPoint,AankaPenPoint pen) {
+            auto &result = *static_cast<Marks *>(context);
+            result.samples[result.count++] = pen;
+            return 3.0;
+        });
+    check(marks.count == 3 && marks.samples[0].x == 3 && marks.samples[2].x == 9 &&
+          std::abs(marks.samples[0].pressure-0.38) < 0.000001 && path.remaining == 2,
+          "Resampling preserves dab distance, pressure and remainder");
+    const uint8_t compressed[] = {0,2,254,73};
+    uint8_t unpacked[3]{};
+    size_t consumed = 0;
+    check(aanka_unpack_rows(compressed,sizeof compressed,3,1,unpacked,&consumed) &&
+          consumed == sizeof compressed && unpacked[0] == 73 && unpacked[2] == 73,"Decode a complete packed row");
+    check(!aanka_unpack_rows(compressed,sizeof compressed,2,1,unpacked,&consumed),
+          "Reject a packed row that expands beyond the declared width");
+}
+
+void document_layers() {
+    const AankaDocumentID first{4,1}, second{7,1}, third{9,2};
+    auto layers = std::array<AankaDocumentLayer,3>{{{first,{},false,true},{second,first,true,false},
+                                                    {third,first,true,true}}};
+    check(aanka_validate_layers(layers.data(),layers.size()), "Accept a valid layered document");
+    layers[0].has_parent = true;
+    layers[0].parent = third;
+    check(!aanka_validate_layers(layers.data(),layers.size()), "Reject cyclic layer ancestry");
+    layers[0].has_parent = false;
+    layers[2].parent = second;
+    check(!aanka_validate_layers(layers.data(),layers.size()), "Reject non-group layer parents");
+    layers[2].parent = first;
+    layers[2].id = second;
+    check(!aanka_validate_layers(layers.data(),layers.size()), "Reject duplicate layer IDs");
 }
 
 void compositing() {
@@ -174,6 +244,9 @@ void stabilization() {
 }
 
 int main() {
+    native_archive();
+    document_layers();
+    stroke_input();
     compositing();
     adjustments();
     stabilization();

@@ -189,18 +189,11 @@ enum DrawingFiles {
 
     static func save(_ painting: Painting,to url: URL) throws {
         let payload = try payload(for:painting)
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        try payload.write(to: scratch.appendingPathComponent("drawing.json"))
-        let archive = scratch.appendingPathComponent("drawing.zip")
-        _ = try process("/usr/bin/zip", ["-q", "-6", archive.path, "drawing.json"], directory: scratch)
-        try Data(contentsOf: archive, options: .mappedIfSafe).write(to: url, options: .atomic)
+        try NativeArchive.write(to:url) { add in try add("drawing.json",payload) }
     }
 
     static func load(_ url: URL) throws -> DrawingContents {
-        let data = try process("/usr/bin/unzip", ["-p", url.path, "drawing.json"], directory: nil)
-        return try contents(from:data)
+        try contents(from:NativeArchive.read("drawing.json",from:url,limit:maximumPayload))
     }
 
     static func contents(from payload: Data) throws -> DrawingContents {
@@ -224,21 +217,16 @@ enum DrawingFiles {
             throw DrawingFileError.invalid
         }
         let layers = try saved.layers.map { try $0.extract() }
-        var ids: [UUID: PaintLayer] = [:]
-        for layer in layers {
-            guard ids.updateValue(layer, forKey: layer.id) == nil,
-                  layer.tiles.values.allSatisfy({ ($0.words != nil) == (depth == 16) }),
-                  (layer.mask?.values.allSatisfy { ($0.words != nil) == (depth == 16) } ?? true)
-            else { throw DrawingFileError.invalid }
+        guard layers.allSatisfy({ layer in
+            layer.tiles.values.allSatisfy { ($0.words != nil) == (depth == 16) } &&
+            (layer.mask?.values.allSatisfy { ($0.words != nil) == (depth == 16) } ?? true)
+        }) else { throw DrawingFileError.invalid }
+        let records = layers.map { layer in
+            AankaDocumentLayer(id:layer.id.engineDocumentID,parent:layer.parent?.engineDocumentID ?? AankaDocumentID(),
+                               has_parent:layer.parent != nil,is_group:layer.kind == .group)
         }
-        for layer in layers {
-            var seen: Set<UUID> = [layer.id]
-            var parent = layer.parent
-            while let id = parent {
-                guard seen.insert(id).inserted, seen.count <= 32, let group = ids[id], group.kind == .group
-                else { throw DrawingFileError.invalid }
-                parent = group.parent
-            }
+        guard records.withUnsafeBufferPointer({ aanka_validate_layers($0.baseAddress,$0.count) }) else {
+            throw DrawingFileError.invalid
         }
         return DrawingContents(width: saved.width, height: saved.height, layers: layers, depth: depth,
                                profile: saved.profile, guides: saved.guides ?? [], selectionChannels: saved.selectionChannels ?? [],
@@ -313,29 +301,13 @@ enum DrawingFiles {
         return layer
     }
 
-    static func process(_ executable: String,_ args: [String],directory: URL?,limit: Int = maximumPayload) throws -> Data {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = args
-        process.currentDirectoryURL = directory
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        var data = Data()
-        do {
-            while let chunk = try output.fileHandleForReading.read(upToCount: 64 * 1024), !chunk.isEmpty {
-                if data.count + chunk.count > limit { throw DrawingFileError.tooLarge }
-                data.append(chunk)
-            }
-        } catch {
-            if process.isRunning { process.terminate() }
-            try? output.fileHandleForReading.close()
-            process.waitUntilExit()
-            throw error
+}
+
+private extension UUID {
+    var engineDocumentID: AankaDocumentID {
+        withUnsafeBytes(of:uuid) { bytes in
+            AankaDocumentID(first:bytes.loadUnaligned(as:UInt64.self),
+                            second:bytes.loadUnaligned(fromByteOffset:8,as:UInt64.self))
         }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw DrawingFileError.archive }
-        return data
     }
 }

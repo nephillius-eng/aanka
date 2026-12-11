@@ -29,7 +29,7 @@ struct InstalledClipStudio {
             let additional = downloads.brushes.filter { !names.contains($0.name.trimmingCharacters(in:.whitespacesAndNewlines)) }
             return (active.brushes + additional, Array(Set(active.warnings + downloads.warnings)).sorted())
         } catch {
-            return (active.brushes,active.warnings + ["The Clip Studio download database could not be read."])
+            return (active.brushes,active.warnings + ["The downloaded brush database could not be read."])
         }
     }
 

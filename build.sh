@@ -2,8 +2,9 @@
 set -euo pipefail
 project_dir="${0:A:h}"
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$project_dir/Info.plist")"
-app_bundle="${1:-${project_dir:h}/outputs/Aanka ${version}.app}"
-build_dir="${project_dir:h}/work/aanka-build"
+display_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$project_dir/Info.plist")"
+app_bundle="${1:-${project_dir:h}/outputs/${display_name} ${version}.app}"
+build_dir="${AANKA_BUILD_DIR:-${project_dir:h}/work/aanka-build}"
 mkdir -p "$build_dir" "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources"
 sdk="$(xcrun --show-sdk-path)"
 target=arm64-apple-macos13.0
@@ -16,15 +17,15 @@ for source in "$project_dir"/Engine/*.cpp "$project_dir"/Platform/macOS/*.mm; do
         -target "$target" -isysroot "$sdk" -I "$project_dir/Engine/include" -c "$source" -o "$object"
     objects+=("$object")
 done
-xcrun swiftc -O -swift-version 5 -target "$target" -sdk "$sdk" \
-    -import-objc-header "$project_dir/Platform/macOS/AankaBridge.h" -lc++ \
+xcrun swiftc -O -j 4 -swift-version 5 -target "$target" -sdk "$sdk" \
+    -import-objc-header "$project_dir/Platform/macOS/AankaBridge.h" -lc++ -larchive \
     -module-cache-path "$build_dir/modules" "$project_dir"/Sources/*.swift "${objects[@]}" \
     -o "$app_bundle/Contents/MacOS/Aanka"
 cp "$project_dir/Info.plist" "$app_bundle/Contents/Info.plist"
 if [[ -f "$project_dir/Resources/Aanka.icns" ]]; then
     cp "$project_dir/Resources/Aanka.icns" "$app_bundle/Contents/Resources/Aanka.icns"
 fi
-runtime="${project_dir:h}/work/psd-runtime/python"
+runtime="${AANKA_PSD_RUNTIME:-${project_dir:h}/work/psd-runtime/python}"
 if [[ "${AANKA_SKIP_PSD_RUNTIME:-0}" != 1 ]]; then
     if [[ ! -f "${runtime:h}/.ready" ]]; then "$project_dir/prepare-psd-runtime.sh"; fi
     psd_dir="$app_bundle/Contents/Resources/PSD"

@@ -39,24 +39,10 @@ struct GrainImage: Codable, Equatable {
 
     func sample(x: Double,y: Double) -> Double {
         guard valid else { return 1 }
-        let xi = Int(floor(x)), yi = Int(floor(y))
-        let fx = x-Double(xi), fy = y-Double(yi)
-        func at(_ x: Int,_ y: Int) -> Double {
-            let column = (x % width+width) % width, row = (y % height+height) % height
-            return Double(pixels[row*width+column])/255
+        return pixels.withUnsafeBytes { (buffer:UnsafeRawBufferPointer) in
+            let native = AankaGrain(samples:buffer.bindMemory(to:UInt8.self).baseAddress,
+                width:Int32(width),height:Int32(height),kind:0,scale:1,cosine:1,sine:0,contrast:0,brightness:0,inverted:false)
+            return aanka_sample_grain(native,x,y)
         }
-        return (at(xi,yi)*(1-fx)+at(xi+1,yi)*fx)*(1-fy) +
-            (at(xi,yi+1)*(1-fx)+at(xi+1,yi+1)*fx)*fy
     }
-}
-
-func paperNoise(_ x: Double,_ y: Double) -> Double {
-    let ix = Int(floor(x)), iy = Int(floor(y))
-    let fx = x-Double(ix), fy = y-Double(iy)
-    let u = fx*fx*(3-2*fx), v = fy*fy*(3-2*fy)
-    func at(_ x: Int,_ y: Int) -> Double {
-        brushNoise(UInt64(bitPattern:Int64(x)&*73856093 ^ Int64(y)&*19349663))
-    }
-    return (at(ix,iy)*(1-u)+at(ix+1,iy)*u)*(1-v) +
-        (at(ix,iy+1)*(1-u)+at(ix+1,iy+1)*u)*v
 }

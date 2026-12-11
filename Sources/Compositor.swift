@@ -230,12 +230,6 @@ struct TileCompositor {
     }
 }
 
-func brushComposite(_ source: SIMD4<Float>, onto backdrop: SIMD4<Float>, mode: LayerBlend) -> SIMD4<Float> {
-    let result = aanka_composite_pixel(Pixel(r:source.x,g:source.y,b:source.z,a:source.w),
-        Pixel(r:backdrop.x,g:backdrop.y,b:backdrop.z,a:backdrop.w),mode.engineValue)
-    return SIMD4(result.r,result.g,result.b,result.a)
-}
-
 private func withOptionalFloats<T>(_ values: [Float]?,_ body: (UnsafePointer<Float>?) -> T) -> T {
     if let values { return values.withUnsafeBufferPointer { body($0.baseAddress) } }
     return body(nil)
@@ -249,7 +243,7 @@ func macPathCoverage(_ path: CGPath,x: CGFloat,y: CGFloat) -> Data? {
     return drew ? data : nil
 }
 
-private extension LayerBlend {
+extension LayerBlend {
     var engineValue: Int32 {
         switch self {
         case .normal: AANKA_NORMAL

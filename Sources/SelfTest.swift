@@ -1593,3 +1593,22 @@ func runPigmentAndOpacityChecks() throws {
         throw TestFailure(description:"A loaded blue smudge dab mixes a yellow swatch toward green")
     }
 }
+
+
+func runLegacyNativeArchiveCheck(fixtures: URL) throws {
+    let old = fixtures.appendingPathComponent("Aanka-0.1.aanka")
+    guard FileManager.default.fileExists(atPath:old.path) else { return }
+    let contents = try DrawingFiles.load(old)
+    let painting = Painting()
+    painting.install(contents,clean:true)
+    let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:destination) }
+    try DrawingFiles.save(painting,to:destination)
+    let reopened = try DrawingFiles.load(destination)
+    guard contents.width == reopened.width, contents.height == reopened.height,
+          contents.layers.map(\.id) == reopened.layers.map(\.id),
+          zip(contents.layers,reopened.layers).allSatisfy({ a,b in
+              a.tiles.mapValues(\.bytes) == b.tiles.mapValues(\.bytes) &&
+              a.tiles.mapValues(\.words) == b.tiles.mapValues(\.words)
+          }) else { throw TestFailure(description:"Legacy drawing did not survive conversion and reopen") }
+}

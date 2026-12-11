@@ -54,10 +54,82 @@ double procedural(AankaDab dab, double distance, double x, double y) {
     }
 }
 
+double media_coverage(AankaDab dab, AankaBrushTip tip, AankaDabEffects effects, double mx, double my,
+                      double dx, double dy, double x, double y, bool uses_sample) {
+    const double distance = std::hypot(x,y);
+    const auto stamp = [&] { return uses_sample ? sampled(tip,x,y) : procedural(dab,distance,mx,my); };
+    switch (dab.style) {
+    case AANKA_DAB_BRISTLE: {
+        if (std::abs(x) > 1 || std::abs(y) > 1) return 0;
+        double opacity = 0;
+        for (size_t n = 0; n < effects.particle_count; ++n) {
+            const auto bristle = effects.particles[n];
+            const double d = std::hypot((x-bristle.center.x)*1.3,y-bristle.center.y);
+            opacity += (1-opacity)*unit((bristle.width-d)*dab.radius+0.45)*0.78;
+        }
+        return opacity*stamp();
+    }
+    case AANKA_DAB_AIRBRUSH: {
+        const double square = x*x+y*y;
+        const double tail = std::exp(-4.3);
+        return square < 1 ? (std::exp(-square*4.3)-tail)/(1-tail) : 0;
+    }
+    case AANKA_DAB_WATERCOLOR: {
+        const auto ix = static_cast<uint64_t>(static_cast<int64_t>(std::floor(mx)));
+        const auto iy = static_cast<uint64_t>(static_cast<int64_t>(std::floor(my)));
+        const double edge = aanka_brush_noise(ix*83492791U ^ iy*2971215073U);
+        const double radial = distance/(1+effects.water*(0.13+0.14*edge));
+        if (radial >= 1.02) return 0;
+        const double core = 0.19+std::max(0.0,1-radial)*0.34;
+        const double band = (radial-(0.79+effects.water*0.08))/0.095;
+        const double rim = std::exp(-band*band)*effects.edge_darkening*0.67;
+        return unit(core+rim)*procedural(dab,radial,mx,my);
+    }
+    case AANKA_DAB_SKETCH: {
+        double alpha = stamp()*0.21;
+        for (size_t n = 0; n < effects.link_count; ++n) {
+            const double lx = effects.links[n].x-dab.center.x, ly = effects.links[n].y-dab.center.y;
+            const double rx = mx-dab.center.x, ry = my-dab.center.y;
+            const double u = unit((rx*lx+ry*ly)/std::max(0.000001,lx*lx+ly*ly));
+            alpha = std::max(alpha,unit(dab.radius*0.07+0.5-std::hypot(rx-lx*u,ry-ly*u))*0.67);
+        }
+        return alpha;
+    }
+    case AANKA_DAB_HATCHING: {
+        const double normal = -mx*effects.hatch_sine+my*effects.hatch_cosine;
+        const double ratio = normal/effects.hatch_interval;
+        const double phase = std::abs(ratio-std::round(ratio))*effects.hatch_interval;
+        return unit(std::max(0.55,effects.hatch_interval*0.17)+0.5-phase)*stamp();
+    }
+    case AANKA_DAB_SPRAY: {
+        if (dx*dx+dy*dy > 1.14) return 0;
+        double alpha = 0;
+        for (size_t n = 0; n < effects.particle_count; ++n) {
+            const auto particle = effects.particles[n];
+            const double d = std::hypot(dx-particle.center.x,dy-particle.center.y);
+            alpha = std::max(alpha,unit((particle.width-d)*dab.radius+0.5));
+            if (alpha >= 1) break;
+        }
+        return alpha;
+    }
+    case AANKA_DAB_IMPASTO: {
+        if (distance >= 1.04) return 0;
+        const double phase = y*(9+effects.ridge*19)+std::sin(x*3.6)*0.27;
+        return stamp()*(1-effects.ridge*0.42*(0.5+0.5*std::cos(phase)));
+    }
+    default: return stamp();
+    }
+}
+
 } // namespace
 
 void aanka_sample_dab(AankaDab dab, AankaBrushTip tip, int32_t left, int32_t top,
                       size_t width, size_t height, double *coverage) {
+    aanka_sample_effects_dab(dab,tip,{},left,top,width,height,coverage);
+}
+
+void aanka_sample_effects_dab(AankaDab dab, AankaBrushTip tip, AankaDabEffects effects,
+    int32_t left, int32_t top, size_t width, size_t height, double *coverage) {
     const auto map = dab.inverse;
     const bool uses_sample = tip.samples && tip.width > 0 && tip.height > 0;
     const bool minified = uses_sample && std::max(tip.width, tip.height) > 4*dab.radius;
@@ -76,7 +148,10 @@ void aanka_sample_dab(AankaDab dab, AankaBrushTip tip, int32_t left, int32_t top
             const double dy = (mapped_y - dab.center.y) / dab.radius;
             const double local_x = dx * dab.cosine + dy * dab.sine;
             const double local_y = (dy * dab.cosine - dx * dab.sine) / roundness;
-            if (dab.style == AANKA_DAB_SQUARE) {
+            if (dab.style >= AANKA_DAB_BRISTLE) {
+                coverage[row * width + column] = media_coverage(dab,tip,effects,mapped_x,mapped_y,
+                    dx,dy,local_x,local_y,uses_sample);
+            } else if (dab.style == AANKA_DAB_SQUARE) {
                 coverage[row * width + column] = std::max(std::abs(local_x), std::abs(local_y)) <= 1 ? 1 : 0;
             } else if (uses_sample) {
                 coverage[row * width + column] = minified ? 0.25 * (

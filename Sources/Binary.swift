@@ -67,25 +67,19 @@ struct BinaryReader {
     }
 
     mutating func packBits(rowBytes: Int, rows: Int) throws -> Data {
-        var counts: [Int] = []
-        for _ in 0..<rows { counts.append(try u16()) }
-        var expanded = Data()
-        expanded.reserveCapacity(rowBytes * rows)
-        for count in counts {
-            var row = try block(count)
-            let end = expanded.count + rowBytes
-            while row.left > 0 {
-                let command = Int(Int8(bitPattern: try row.byte()))
-                if command >= 0 {
-                    guard expanded.count + command + 1 <= end else { throw BinaryError.corrupt }
-                    expanded.append(try row.bytes(command + 1))
-                } else if command >= -127 {
-                    guard expanded.count + 1 - command <= end else { throw BinaryError.corrupt }
-                    expanded.append(Data(repeating: try row.byte(), count: 1 - command))
-                }
+        let (length,overflow) = rowBytes.multipliedReportingOverflow(by:rows)
+        guard rowBytes >= 0, rows >= 0, !overflow, rows <= left/2,
+              length <= DrawingFiles.maximumPayload else { throw BinaryError.corrupt }
+        var expanded = Data(count:length)
+        var consumed = 0
+        let valid = data.withUnsafeBytes { (input:UnsafeRawBufferPointer) in
+            expanded.withUnsafeMutableBytes { (output:UnsafeMutableRawBufferPointer) in
+                aanka_unpack_rows(input.bindMemory(to:UInt8.self).baseAddress?.advanced(by:position),
+                    left,rowBytes,rows,output.bindMemory(to:UInt8.self).baseAddress,&consumed)
             }
-            guard expanded.count == end else { throw BinaryError.corrupt }
         }
+        guard valid else { throw BinaryError.corrupt }
+        position += consumed
         return expanded
     }
 }

@@ -50,7 +50,7 @@ final class RecoveryStore {
     private let queue = DispatchQueue(label:"studio.aanka.recovery",qos:.utility)
     private static let names = ["Drawing.aanka","Book.aankabook"]
 
-    init(root: URL = URL.applicationSupportDirectory.appendingPathComponent("Aanka/Recovery",isDirectory:true)) throws {
+    init(root: URL = URL.applicationSupportDirectory.appendingPathComponent("Aanka Builders/Recovery",isDirectory:true)) throws {
         self.root = root
         current = root.appendingPathComponent(UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:current,withIntermediateDirectories:true,

@@ -59,7 +59,7 @@ enum PSDCodec {
 
     private static func bridge(_ operation: String, file: URL, directory: URL) throws {
         guard installed else {
-            throw BinaryError.unsupported("The layered Photoshop codec requires macOS 15 or later and the bundled PSD runtime.")
+            throw BinaryError.unsupported("The layered PSD codec requires macOS 15 or later and the bundled PSD runtime.")
         }
         let process = Process()
         process.executableURL = runtime
@@ -426,7 +426,7 @@ private struct PSDAudit {
 
     func warnings() throws -> [String] {
         let unsupported: [String: String] = [
-            "TySh": "Editable Photoshop text", "tySh": "Legacy Photoshop text", "SoLd": "Smart objects", "SoLE": "Smart objects",
+            "TySh": "Editable text", "tySh": "Legacy text", "SoLd": "Smart objects", "SoLE": "Smart objects",
             "PlLd": "Placed objects", "lrFX": "Layer effects", "lfx2": "Layer effects", "lmfx": "Layer effects",
             "vmsk": "Vector masks", "vsms": "Vector masks", "vscg": "Vector shapes", "SoCo": "Solid-color fill layers",
             "GdFl": "Gradient fill layers", "PtFl": "Pattern fill layers", "levl": "Levels adjustments",
@@ -477,7 +477,7 @@ private struct PSDAudit {
                     }
                     if size % 2 != 0 && extra.left > 0 { try extra.skip(1) }
                 }
-                if hasFill && !divider { warnings.insert("Photoshop Fill opacity") }
+                if hasFill && !divider { warnings.insert("Fill opacity") }
             }
         }
         return warnings.sorted()

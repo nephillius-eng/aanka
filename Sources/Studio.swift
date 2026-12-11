@@ -143,7 +143,7 @@ struct Studio: View {
             Spacer()
             Menu("Export") {
                 Button("PNG…") { actions.exportPNG() }
-                Button("Photoshop PSD…") { actions.exportPSD() }
+                Button("Layered PSD…") { actions.exportPSD() }
                 Button("SVG Paths…") { actions.exportSVG() }
             }.menuStyle(.borderlessButton).fixedSize()
             Menu {

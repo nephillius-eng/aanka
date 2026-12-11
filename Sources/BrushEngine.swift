@@ -136,38 +136,21 @@ struct TransferCurve: Codable, Equatable {
         return heights.enumerated().map { CurvePoint(x:Double($0.offset)/4,y:brushUnit($0.element)) }
     }
 
+    var native: NativeTransferCurve {
+        NativeTransferCurve(points:customPoints == nil && values.count != 5 ? [] :
+            points.map { AankaPoint(x:$0.x,y:$0.y) },custom:customPoints != nil)
+    }
+
+    func value(_ input: Double) -> Double { native.value(input) }
+
+}
+
+struct NativeTransferCurve {
+    let points: [AankaPoint]
+    let custom: Bool
+
     func value(_ input: Double) -> Double {
-        if customPoints != nil {
-            let points = points
-            let x = brushUnit(input)
-            let right = points.dropFirst().firstIndex { $0.x >= x } ?? points.count-1
-            let left = right-1
-            let a = points[left], b = points[right]
-            let width = b.x-a.x
-            let t = (x-a.x)/width
-            let slope = (b.y-a.y)/width
-            func tangent(_ before: Double,_ after: Double) -> Double {
-                guard before*after > 0 else { return 0 }
-                return 2*before*after/(before+after)
-            }
-            let p = points[max(0,left-1)], q = points[min(points.count-1,right+1)]
-            let startSlope = left == 0 ? slope : tangent((a.y-p.y)/(a.x-p.x),slope)
-            let endSlope = right == points.count-1 ? slope : tangent(slope,(q.y-b.y)/(q.x-b.x))
-            let t2 = t*t, t3 = t2*t
-            let value = (2*t3-3*t2+1)*a.y+(t3-2*t2+t)*width*startSlope+(-2*t3+3*t2)*b.y+(t3-t2)*width*endSlope
-            return min(max(a.y,b.y),max(min(a.y,b.y),value))
-        }
-        guard values.count == 5 else { return brushUnit(input) }
-        let x = brushUnit(input) * 4
-        let section = min(3, Int(x))
-        let t = x - Double(section)
-        let a = brushUnit(values[section]), b = brushUnit(values[section + 1])
-        let left = brushUnit(values[max(0, section - 1)])
-        let right = brushUnit(values[min(4, section + 2)])
-        let t2 = t*t, t3 = t2*t
-        let slopeA = (b-left)*0.5, slopeB = (right-a)*0.5
-        let cubic = (2*t3-3*t2+1)*a + (t3-2*t2+t)*slopeA + (-2*t3+3*t2)*b + (t3-t2)*slopeB
-        return min(max(a,b), max(min(a,b), cubic))
+        points.withUnsafeBufferPointer { aanka_transfer_curve($0.baseAddress,$0.count,custom,input) }
     }
 }
 
@@ -180,7 +163,7 @@ struct DynamicControl: Codable, Equatable {
 
     func value(input value: Double, random: Double, neutral: Double) -> Double {
         guard input != .off else { return neutral }
-        return brushUnit(minimum + (maximum-minimum) * curve.value(value) + (random*2-1)*jitter)
+        return aanka_brush_control(curve.value(value),minimum,maximum,jitter,random)
     }
 }
 
@@ -203,13 +186,14 @@ enum AlphaCombine: String, Codable, CaseIterable, Identifiable {
     case multiply = "Multiply", subtract = "Subtract", intersect = "Intersect"
     var id: Self { self }
 
-    func combine(_ primary: Double, _ secondary: Double) -> Double {
+    var native: Int32 {
         switch self {
-        case .multiply: primary * secondary
-        case .subtract: max(0, primary - secondary)
-        case .intersect: min(primary, secondary)
+        case .multiply: AANKA_TIP_MULTIPLY
+        case .subtract: AANKA_TIP_SUBTRACT
+        case .intersect: AANKA_TIP_INTERSECT
         }
     }
+
 }
 
 enum SmudgeMode: String, Codable, CaseIterable, Identifiable {
@@ -235,14 +219,6 @@ struct DualBitmap: Codable, Equatable {
             }
         }
         coverage = reduced
-    }
-
-    func sample(_ x: Double, _ y: Double) -> Double {
-        let side = Double(max(width,height))
-        let u = Int(floor((x*side+Double(width))/2))
-        let v = Int(floor((y*side+Double(height))/2))
-        guard u>=0, v>=0, u<width, v<height, coverage.count==width*height else { return 0 }
-        return Double(coverage[v*width+u])/65535
     }
 }
 
@@ -453,26 +429,25 @@ struct DabDynamics {
         return 1/hypot(cos(relative),sin(relative)/max(0.08,min(1,roundness)))
     }
 
-    func response(_ target: DynamicTarget, _ profile: BrushProfile) -> Double {
+    func response(_ target: DynamicTarget,_ profile: BrushProfile,curve: NativeTransferCurve? = nil) -> Double {
         let control = profile.control(target)
-        if control.input == .off { return target.neutral }
-        let random = brushNoise(sequence &* 241 &+ UInt64(target.rawValue.utf8.reduce(0) { $0 + Int($1) }))
-        let input: Double
+        let mode: Int32
         switch control.input {
-        case .off: input = 0
-        case .pressure: input = pressure
-        case .tilt: input = target == .rotation ? (tiltAngle + .pi)/(2 * .pi) : tiltStrength
-        case .velocity: input = brushUnit(velocity / 2400)
-        case .direction: input = (angle + .pi)/(2 * .pi)
-        case .random: input = random
+        case .off: return target.neutral
+        case .pressure: mode = AANKA_INPUT_PRESSURE
+        case .tilt: mode = AANKA_INPUT_TILT
+        case .velocity: mode = AANKA_INPUT_VELOCITY
+        case .direction: mode = AANKA_INPUT_DIRECTION
+        case .random: mode = AANKA_INPUT_RANDOM
         }
-        return control.value(input: input, random: brushNoise(sequence &+ 19), neutral: target.neutral)
+        let sample = AankaInputDynamics(sequence:sequence,pressure:pressure,tilt_x:tilt.dx,tilt_y:tilt.dy,
+            velocity:velocity,direction:AankaPoint(x:direction.dx,y:direction.dy))
+        let salt = mode == AANKA_INPUT_RANDOM ? UInt64(target.rawValue.utf8.reduce(0) { $0 + Int($1) }) : 0
+        let input = aanka_brush_input(mode,sample,target == .rotation,salt)
+        return aanka_brush_control((curve ?? control.curve.native).value(input),control.minimum,control.maximum,
+                                   control.jitter,aanka_brush_noise(sequence &+ 19))
     }
-}
 
-protocol BrushEngine {
-    var kind: StrokeEngine { get }
-    func coverage(_ point: CGPoint, dab: DabFootprint) -> Double
 }
 
 struct DabFootprint {
@@ -508,203 +483,9 @@ struct DabFootprint {
         return CGPoint(x:dx*cosine+dy*sine,y:(dy*cosine-dx*sine)/max(0.08,roundness))
     }
 
-    func radial(_ distance: Double) -> Double {
-        let boundary: Double
-        switch profile.edge ?? .standard {
-        case .crisp: boundary = distance <= 1 ? 1 : 0
-        case .standard: boundary = brushUnit((1-distance)*radius+0.5)
-        case .smooth: boundary = brushUnit((1-distance)*radius/1.8+0.5)
-        }
-        if feather >= 0.999 { return boundary }
-        let gradient = brushUnit((1-distance)/max(0.01,1-feather))
-        return boundary * gradient*gradient*(3-2*gradient)
-    }
-
-    func stampCoverage(_ point: CGPoint) -> Double {
-        let p = local(point)
-        if let stamp { return stamp.coverage(x:p.x,y:p.y) }
-        return radial(hypot(p.x,p.y))
-    }
-
-    func texture(_ point: CGPoint) -> Double {
-        let scale = max(0.15,min(12,profile.grainScale))
-        let x = (point.x*grainCosine+point.y*grainSine)/scale
-        let y = (point.y*grainCosine-point.x*grainSine)/scale
-        let grain: Double
-        if let image = profile.grainImage, image.valid {
-            grain = image.sample(x:x,y:y)
-        } else {
-            switch profile.grain {
-            case .none: return 1
-            case .paper:
-                let fibers = paperNoise(x*0.78,y*0.32), tooth = paperNoise(x*0.31,y*0.31)
-                grain = brushUnit(0.20+0.49*tooth+0.22*fibers+0.13*paperNoise(x,y))
-            case .canvas:
-                let drift = 0.55*paperNoise(x*0.09,y*0.09)
-                let warp = pow(abs(sin((x+drift)*0.78)),2)
-                let weft = pow(abs(sin((y+drift)*0.78)),2)
-                grain = brushUnit(0.26+0.52*max(warp,weft)+0.18*paperNoise(x*0.5,y*0.5))
-            case .stipple:
-                grain = 0.17+0.83*brushUnit((paperNoise(x*0.8,y*0.8)-0.22)*2)
-            }
-        }
-        let contrast = 1+min(1,max(-1,profile.grainContrast ?? 0))
-        let brightness = min(1,max(-1,profile.grainBrightness ?? 0))
-        let adjusted = brushUnit((grain-0.5)*contrast+0.5+brightness)
-        return profile.grainInverted == true ? 1-adjusted : adjusted
-    }
-
-    func secondary(_ point: CGPoint) -> Double {
-        guard profile.dual != .none else { return 1 }
-        let period = max(0.1, min(4,profile.dualSpacing))
-        let stage = floor(Double(sequence)/period)
-        let shift = sin(stage*2.399963)*0.21
-        let scatter = profile.dualScatter
-        let seed = UInt64(max(0,stage))
-        let dx = shift+(brushNoise(seed*2+3)-0.5)*scatter
-        let dy = (brushNoise(seed*2+4)-0.5)*scatter
-        let base = local(point)
-        let x = (base.x-dx)/max(0.05,profile.dualSize)
-        let y = (base.y-dy)/max(0.05,profile.dualSize)
-        let phi = profile.dualAngle * .pi/180
-        let a = x*cos(phi)+y*sin(phi), b = y*cos(phi)-x*sin(phi)
-        switch profile.dual {
-        case .none: return 1
-        case .round: return brushUnit((1-hypot(a,b))*radius+0.5)
-        case .square: return brushUnit((1-max(abs(a),abs(b)))*radius+0.5)
-        case .sampled: return profile.dualBitmap?.sample(a,b) ?? 1
-        case .stipple:
-            let seed = UInt64(bitPattern:Int64(Int(a*29)) &* 29873 ^ Int64(Int(b*29)) &* 7901)
-            return hypot(a,b)<1 && brushNoise(seed)>0.35 ? 1 : 0
-        }
-    }
 }
 
-struct PixelEngine: BrushEngine {
-    var kind = StrokeEngine.pixel
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
-        let amount = dab.stampCoverage(p)
-        guard dab.stamp == nil, kind == .pixel else { return amount }
-        let local = dab.local(p)
-        switch dab.tip {
-        case .ink: return amount
-        case .wash:
-            let falloff = max(0,1-hypot(local.x,local.y))
-            return amount*falloff*falloff
-        case .marker: return amount*0.52
-        case .pencil:
-            let x = Int(p.x.rounded(.down)), y = Int(p.y.rounded(.down))
-            let grain = (x &* 73_856_093) ^ (y &* 19_349_663)
-            return amount*(0.23+Double((grain ^ (grain >> 8)) & 255)/340)
-        }
-    }
-}
-
-struct BristleEngine: BrushEngine {
-    let kind = StrokeEngine.bristle
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
-        let local = dab.local(p)
-        if abs(local.x) > 1 || abs(local.y) > 1 { return 0 }
-        var opacity = 0.0
-        for (point, width) in dab.bristles {
-            let dx = (local.x-point.x)*1.3, dy = local.y-point.y
-            let distance = hypot(dx,dy)
-            let strand = brushUnit((width-distance)*dab.radius+0.45)
-            opacity += (1-opacity)*strand*0.78
-        }
-        return opacity*dab.stampCoverage(p)
-    }
-}
-
-struct AirbrushEngine: BrushEngine {
-    let kind = StrokeEngine.airbrush
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
-        let local = dab.local(p)
-        let r2 = local.x*local.x+local.y*local.y
-        if r2 >= 1 { return 0 }
-        return (exp(-r2*4.3)-exp(-4.3)) / (1-exp(-4.3))
-    }
-}
-
-struct PencilEngine: BrushEngine {
-    let kind = StrokeEngine.pencil
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
-        let local = dab.local(p)
-        return max(abs(local.x),abs(local.y))<=1 ? 1 : 0
-    }
-}
-
-struct WatercolorEngine: BrushEngine {
-    let kind = StrokeEngine.watercolor
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
-        let local = dab.local(p)
-        let media = dab.profile.waterSettings
-        let wet = brushUnit(media.water)
-        let paperEdge = brushNoise(UInt64(bitPattern:Int64(Int(p.x.rounded(.down))) &* 83492791 ^
-                                                    Int64(Int(p.y.rounded(.down))) &* 2971215073))
-        let radius = 1+wet*(0.13+0.14*paperEdge)
-        let distance = hypot(local.x,local.y)/radius
-        guard distance < 1.02 else { return 0 }
-        let core = 0.19+max(0,1-distance)*0.34
-        let band = (distance-(0.79+wet*0.08))/0.095
-        let rim = exp(-band*band)*brushUnit(media.edgeDarkening)*0.67
-        return brushUnit(core+rim)*dab.radial(distance)
-    }
-}
-
-struct SketchEngine: BrushEngine {
-    let kind = StrokeEngine.sketch
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
-        var alpha = dab.stampCoverage(p)*0.21
-        for point in dab.connections {
-            let dx = point.x-dab.center.x, dy = point.y-dab.center.y
-            let length = max(0.000001,dx*dx+dy*dy)
-            let u = brushUnit(((p.x-dab.center.x)*dx+(p.y-dab.center.y)*dy)/length)
-            let d = hypot(p.x-dab.center.x-dx*u,p.y-dab.center.y-dy*u)
-            let thin = brushUnit(dab.radius*0.07+0.5-d)*0.67
-            alpha = max(alpha,thin)
-        }
-        return alpha
-    }
-}
-
-struct HatchingEngine: BrushEngine {
-    let kind = StrokeEngine.hatching
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
-        let angle = dab.profile.hatchAngle * .pi/180
-        let normal = -p.x*sin(angle)+p.y*cos(angle)
-        let interval = max(2,dab.radius*(0.42-0.31*brushUnit(dab.profile.mediaDensity)))
-        let phase = abs(normal/interval-(normal/interval).rounded())*interval
-        let width = max(0.55,interval*0.17)
-        return brushUnit(width+0.5-phase)*dab.stampCoverage(p)
-    }
-}
-
-struct SprayEngine: BrushEngine {
-    let kind = StrokeEngine.spray
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double {
-        let dx = (p.x-dab.center.x)/dab.radius, dy = (p.y-dab.center.y)/dab.radius
-        if dx*dx+dy*dy > 1.14 { return 0 }
-        var coverage = 0.0
-        for (center, size) in dab.particles {
-            let distance = hypot(dx-center.x,dy-center.y)
-            let amount = brushUnit((size-distance)*dab.radius+0.5)
-            coverage = max(coverage,amount)
-            if coverage >= 1 { break }
-        }
-        return coverage
-    }
-}
-
-struct EraserEngine: BrushEngine {
-    let kind = StrokeEngine.eraser
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double { dab.stampCoverage(p) }
-}
-
-struct ColorSmudgeEngine: BrushEngine {
-    let kind = StrokeEngine.smudge
-    func coverage(_ p: CGPoint, dab: DabFootprint) -> Double { dab.stampCoverage(p) }
-
+enum ColorSmudgeEngine {
     static func pickup(at center: CGPoint, radius: Double, pigment: Bool = false, sample: (CGPoint) -> SIMD4<Float>) -> SIMD4<Float> {
         let weights: [Double] = [1, 0.7, 0.32]
         var value = sample(center)
@@ -723,21 +504,5 @@ struct ColorSmudgeEngine: BrushEngine {
             }
         }
         return pigment ? value : value/weight
-    }
-}
-
-func makeBrushEngine(_ kind: StrokeEngine) -> any BrushEngine {
-    switch kind {
-    case .pixel: PixelEngine()
-    case .smudge: ColorSmudgeEngine()
-    case .bristle: BristleEngine()
-    case .airbrush: AirbrushEngine()
-    case .eraser: EraserEngine()
-    case .pencil: PencilEngine()
-    case .watercolor: WatercolorEngine()
-    case .impasto: ImpastoEngine()
-    case .sketch: SketchEngine()
-    case .hatching: HatchingEngine()
-    case .spray: SprayEngine()
     }
 }

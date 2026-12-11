@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.18)
 project(AankaEngine LANGUAGES CXX)
 
-add_library(aanka_engine STATIC Compositor.cpp Adjustments.cpp Stabilizer.cpp Selection.cpp RasterPaint.cpp Transform.cpp Dab.cpp)
+add_library(aanka_engine STATIC Compositor.cpp Adjustments.cpp Stabilizer.cpp Selection.cpp RasterPaint.cpp Transform.cpp Dab.cpp Archive.cpp StrokeInput.cpp TipEffects.cpp BinaryCodec.cpp WetPaint.cpp Document.cpp)
+find_library(AANKA_ARCHIVE_LIBRARY archive REQUIRED)
+target_link_libraries(aanka_engine PRIVATE "${AANKA_ARCHIVE_LIBRARY}")
 target_include_directories(aanka_engine PUBLIC include)
 target_compile_features(aanka_engine PUBLIC cxx_std_20)
 set_target_properties(aanka_engine PROPERTIES CXX_EXTENSIONS OFF)

@@ -2,7 +2,7 @@ import AppKit
 
 if CommandLine.arguments.contains("--check-installed-clip-studio") || CommandLine.arguments.contains("--import-installed-clip-studio") {
     do {
-        guard let installation = InstalledClipStudio.local else { throw BinaryError.unsupported("No installed Clip Studio library") }
+        guard let installation = InstalledClipStudio.local else { throw BinaryError.unsupported("No installed brush library") }
         let result = try installation.readBrushes()
         let save = CommandLine.arguments.contains("--import-installed-clip-studio")
         let existing = save ? BrushLibrary.load() : []
@@ -19,6 +19,9 @@ if CommandLine.arguments.contains("--check-installed-clip-studio") || CommandLin
         try runSelfTest()
         let fixtures = CommandLine.arguments.firstIndex(of: "--fixtures").flatMap { index in
             CommandLine.arguments.indices.contains(index + 1) ? URL(fileURLWithPath: CommandLine.arguments[index + 1]) : nil
+        }
+        if let fixtures {
+            try runLegacyNativeArchiveCheck(fixtures:fixtures)
         }
         try runStudioChecks(fixtures: fixtures)
         try runSelectionAndTransformChecks()

@@ -38,31 +38,25 @@ enum BookFiles {
     static func save(_ pages: [BookPage],selected: UUID?,to url: URL) throws {
         let manifest = Manifest(selected:selected,pages:pages.map { Manifest.Page(id:$0.id,name:$0.name) })
         guard manifest.valid else { throw DrawingFileError.invalid }
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
-        try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:false)
-        defer { try? FileManager.default.removeItem(at:scratch) }
-        try JSONEncoder().encode(manifest).write(to:scratch.appendingPathComponent("book.json"))
-        var total = 0
-        for (page,entry) in zip(pages,manifest.pages) {
-            let payload = try DrawingFiles.payload(for:page.painting)
-            total += payload.count
-            guard total <= payloadLimit else { throw DrawingFileError.tooLarge }
-            try payload.write(to:scratch.appendingPathComponent(entry.filename))
+        try NativeArchive.write(to:url) { add in
+            try add("book.json",JSONEncoder().encode(manifest))
+            var total = 0
+            for (page,entry) in zip(pages,manifest.pages) {
+                let payload = try DrawingFiles.payload(for:page.painting)
+                total += payload.count
+                guard total <= payloadLimit else { throw DrawingFileError.tooLarge }
+                try add(entry.filename,payload)
+            }
         }
-        let archive = scratch.appendingPathComponent("book.zip")
-        _ = try DrawingFiles.process("/usr/bin/zip",["-q","-6",archive.path,"book.json"]+manifest.pages.map(\.filename),
-                                     directory:scratch)
-        try Data(contentsOf:archive,options:.mappedIfSafe).write(to:url,options:.atomic)
     }
 
     static func load(_ url: URL) throws -> (pages:[BookPage],selected:UUID?) {
-        let payload = try DrawingFiles.process("/usr/bin/unzip",["-p",url.path,"book.json"],directory:nil,limit:64*1024)
+        let payload = try NativeArchive.read("book.json",from:url,limit:64*1024)
         let manifest = try JSONDecoder().decode(Manifest.self,from:payload)
         guard manifest.valid else { throw DrawingFileError.invalid }
         var total = 0
         let pages = try manifest.pages.map { entry in
-            let payload = try DrawingFiles.process("/usr/bin/unzip",["-p",url.path,entry.filename],directory:nil,
-                                                   limit:min(DrawingFiles.maximumPayload,payloadLimit-total))
+            let payload = try NativeArchive.read(entry.filename,from:url,limit:min(DrawingFiles.maximumPayload,payloadLimit-total))
             total += payload.count
             let contents = try DrawingFiles.contents(from:payload)
             let drawing = Painting()

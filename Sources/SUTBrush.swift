@@ -23,7 +23,7 @@ enum SUTReader {
         let nodes = try rows(database,sql)
         let maximum = installed == nil ? 128 : 1024
         guard (1...maximum).contains(nodes.count) else { throw BinaryError.unsupported("No supported brush entries were found.") }
-        let pack = installed == nil ? url.deletingPathExtension().lastPathComponent : "Clip Studio Paint"
+        let pack = installed == nil ? url.deletingPathExtension().lastPathComponent : "Installed Brush Library"
         var brushes: [ImportedBrush] = []
         var warnings: [String] = []
         for node in nodes {
@@ -208,9 +208,9 @@ enum SUTReader {
             warnings.append("The dual tip uses Aanka’s masking and spacing rules.")
         }
         if flag("BrushUseSpray") || flag("BrushUseWaterColor") {
-            warnings.append("Clip Studio spray and paint mixing require native setup in Aanka.")
+            warnings.append("Source spray and paint mixing require native setup in Aanka.")
         }
-        if autoInterval != 0 { warnings.append("Clip Studio’s automatic gap has been mapped to an Aanka spacing value.") }
+        if autoInterval != 0 { warnings.append("The source’s automatic gap has been mapped to an Aanka spacing value.") }
         let samples = tip?.pixels.map { UInt16(255-$0)*257 } ?? [UInt16.max]
         return (ImportedBrush(name:name,pack:pack,diameter:size,spacing:spacing,angle:0,
             alternateTips:extraTips.isEmpty ? nil : extraTips,design:design,presetOpacity:opacity,usesProceduralTip:tip == nil,width:tip?.width ?? 1,height:tip?.height ?? 1,
@@ -301,7 +301,7 @@ enum SUTReader {
             }
             position = start+(size+511)/512*512
         }
-        if thumbnail != nil { warnings.append(role + " uses its embedded preview; the full-resolution Clip Studio material was unavailable.") }
+        if thumbnail != nil { warnings.append(role + " uses its embedded preview; the full-resolution source material was unavailable.") }
         return thumbnail
     }
 

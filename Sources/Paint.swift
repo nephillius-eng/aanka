@@ -577,7 +577,8 @@ final class BrushStroke {
     private let layer: PaintLayer
     private let settings: BrushSettings
     private let profile: BrushProfile
-    private let engine: any BrushEngine
+    private let curves: [DynamicTarget:NativeTransferCurve]
+    private let engineKind: StrokeEngine
     private let alternateStamps: [ImportedBrush]
     private let eraser: Bool
     private let buildsPaint: Bool
@@ -630,8 +631,9 @@ final class BrushStroke {
         let isEraser = settings.erasing || design.engine == .eraser
         eraser = isEraser
         let kind: StrokeEngine = isEraser ? .eraser : isMask && design.engine == .smudge ? .pixel : design.engine
-        engine = makeBrushEngine(kind)
+        engineKind = kind
         profile = design
+        curves = design.dynamics.mapValues { $0.curve.native }
         if !settings.erasing, let primary = settings.stamp, let tips = primary.alternateTips {
             alternateStamps = tips.filter { tip in
                 (1...2048).contains(tip.width) && (1...2048).contains(tip.height) && tip.pixels.count == tip.width*tip.height
@@ -677,17 +679,17 @@ final class BrushStroke {
         else { layer.tiles[key] = value }
     }
 
-    var isAirbrush: Bool { engine.kind == .airbrush }
+    var isAirbrush: Bool { engineKind == .airbrush }
     var usedForeground: Pigment? {
-        !eraser && !isMask && !before.isEmpty && (engine.kind != .watercolor || profile.waterSettings.pigment > 0)
+        !eraser && !isMask && !before.isEmpty && (engineKind != .watercolor || profile.waterSettings.pigment > 0)
             ? settings.pigment : nil
     }
 
-    var usesMediaTimer: Bool { isAirbrush || engine.kind == .watercolor }
+    var usesMediaTimer: Bool { isAirbrush || engineKind == .watercolor }
 
     func tickWetMedia(at time: TimeInterval) {
         if isAirbrush { tickAirbrush(at:time); return }
-        guard engine.kind == .watercolor else { return }
+        guard engineKind == .watercolor else { return }
         let held = filter.last
         let elapsed = time-held.time
         guard elapsed > 0.045, elapsed <= 0.72, time-(lastWaterTime ?? held.time) >= 0.035 else { return }
@@ -714,58 +716,26 @@ final class BrushStroke {
                                 pressureStrength: settings.profile == nil ? settings.smoothing : profile.pressureSmoothing,
                                 diameter: settings.diameter,speedMode:profile.stabilizerSpeed ?? .fixed,
                                 preserveCorners:profile.preserveCorners == true)
-        let beginning = previous
-        let edge = CGPoint(x:end.point.x-beginning.point.x,y:end.point.y-beginning.point.y)
-        let length = hypot(edge.x,edge.y)
-        let incoming = direction
-        let outgoing = length > 0.00001 ? CGVector(dx:edge.x/length,dy:edge.y/length) : incoming
+        let state = AankaStrokePath(direction:AankaPoint(x:direction.dx,y:direction.dy),
+                                    remaining:remaining,has_direction:hasDirection)
+        let result = aanka_resample_stroke(state,previous.enginePoint,end.enginePoint,settings.smoothing,
+            profile.stabilizer != .none,isAirbrush,Unmanaged.passUnretained(self).toOpaque(),{ context,heading,pressure,tx,ty in
+                let stroke = Unmanaged<BrushStroke>.fromOpaque(context!).takeUnretainedValue()
+                stroke.direction = CGVector(dx:heading.x,dy:heading.y)
+                return stroke.profile.fillsStrokeGaps ? stroke.continuousInterval(pressure:pressure,tilt:CGVector(dx:tx,dy:ty)) : .infinity
+            },{ context,heading,sample in
+                let stroke = Unmanaged<BrushStroke>.fromOpaque(context!).takeUnretainedValue()
+                stroke.direction = CGVector(dx:heading.x,dy:heading.y)
+                stroke.dab(PenSample(engine:sample))
+                return stroke.nextSpacing
+            })
+        direction = CGVector(dx:result.direction.x,dy:result.direction.y)
+        remaining = result.remaining
+        hasDirection = result.has_direction
         if isAirbrush {
-            direction = outgoing
             tickAirbrush(at:input.time)
             previous = end
             return
-        }
-        if length > 0.00001 {
-            let turning = incoming.dx*outgoing.dx + incoming.dy*outgoing.dy < 0.994
-            let curved = hasDirection && turning && settings.smoothing > 0 && profile.stabilizer != .none
-            let pieces = curved ? max(3,min(24,Int(ceil(length/3)))) : 1
-            let tangent = length * min(0.75,settings.smoothing)
-            func point(_ t: Double) -> CGPoint {
-                guard curved else { return CGPoint(x:beginning.point.x+edge.x*t,y:beginning.point.y+edge.y*t) }
-                let squared = t*t, cubic = squared*t
-                let progress = 3*squared-2*cubic
-                let incomingWeight = (cubic-2*squared+t)*tangent
-                let outgoingWeight = (cubic-squared)*tangent
-                return CGPoint(x:beginning.point.x+edge.x*progress+incoming.dx*incomingWeight+outgoing.dx*outgoingWeight,
-                               y:beginning.point.y+edge.y*progress+incoming.dy*incomingWeight+outgoing.dy*outgoingWeight)
-            }
-            var a = beginning.point
-            for piece in 1...pieces {
-                let u = Double(piece-1)/Double(pieces), v = Double(piece)/Double(pieces)
-                let b = point(v)
-                let dx = b.x-a.x, dy = b.y-a.y, segment = hypot(dx,dy)
-                if segment > 0.00001 {
-                    direction = CGVector(dx:dx/segment,dy:dy/segment)
-                    let pressure = beginning.pressure+(end.pressure-beginning.pressure)*v
-                    let limit = profile.fillsStrokeGaps ? continuousInterval(pressure:pressure,tilt:end.tilt) : .infinity
-                    remaining = min(remaining,limit)
-                    while remaining <= segment {
-                        let fraction = remaining/segment
-                        let t = u+(v-u)*fraction
-                        let sample = PenSample(point:CGPoint(x:a.x+dx*fraction,y:a.y+dy*fraction),
-                            pressure:beginning.pressure+(end.pressure-beginning.pressure)*t,
-                            tilt:CGVector(dx:beginning.tilt.dx+(end.tilt.dx-beginning.tilt.dx)*t,
-                                          dy:beginning.tilt.dy+(end.tilt.dy-beginning.tilt.dy)*t),
-                            time:beginning.time+(end.time-beginning.time)*t)
-                        dab(sample)
-                        remaining += min(nextSpacing,limit)
-                    }
-                    remaining -= segment
-                }
-                a = b
-            }
-            direction = outgoing
-            hasDirection = true
         }
         if final && (lastStamp?.point != end.point || lastStamp?.pressure != end.pressure ||
                      lastStamp?.tilt != end.tilt) { dab(end) }
@@ -793,7 +763,7 @@ final class BrushStroke {
             }
             painting?.redraw(area)
         }
-        let name = isMask ? "Paint Layer Mask" : eraser ? "Erase" : engine.kind == .pixel ? "Brush Stroke" : engine.kind.rawValue
+        let name = isMask ? "Paint Layer Mask" : eraser ? "Erase" : engineKind == .pixel ? "Brush Stroke" : engineKind.rawValue
         painting.record(name,
                         undo: { [weak painting] in restore(old, in: painting) },
                         redo: { [weak painting] in restore(final, in: painting) })
@@ -866,7 +836,7 @@ final class BrushStroke {
     }
 
     private func sizeFactor(for dynamics: DabDynamics) -> Double {
-        if profile.control(.size).input != .off { return max(0.03,dynamics.response(.size,profile)) }
+        if profile.control(.size).input != .off { return max(0.03,dynamics.response(.size,profile,curve:curves[.size])) }
         return profile.basicPressure == false ? 1 : 0.22+0.78*sqrt(dynamics.pressure)
     }
 
@@ -887,18 +857,18 @@ final class BrushStroke {
 
     private func tipGeometry(for dynamics: DabDynamics) -> (angle: Double,roundness: Double,stretch: Double) {
         let stamp = activeStamp
-        let tilted = settings.tip == .pencil && !eraser && stamp == nil && engine.kind == .pixel
+        let tilted = settings.tip == .pencil && !eraser && stamp == nil && engineKind == .pixel
         let tilt = tilted ? dynamics.tiltStrength : 0
         let rotationInput = profile.control(.rotation).input
         let centered = rotationInput == .direction || rotationInput == .tilt
         let modulation = rotationInput == .off ? 0 :
-            (dynamics.response(.rotation,profile) - (centered ? 0.5 : 0))*2 * .pi
+            (dynamics.response(.rotation,profile,curve:curves[.rotation]) - (centered ? 0.5 : 0))*2 * .pi
         let baseAngle = stamp?.angle ?? (tilt > 0 ? dynamics.tiltAngle : 0)
-        let directionAngle = engine.kind == .impasto && rotationInput == .off
+        let directionAngle = engineKind == .impasto && rotationInput == .off
             ? (dynamics.tiltStrength > 0.15 ? dynamics.tiltAngle : dynamics.angle)
-            : engine.kind == .bristle ? dynamics.angle : 0
+            : engineKind == .bristle ? dynamics.angle : 0
         let stretch = 1+tilt*0.85
-        let roundness = min(1,max(0.08,profile.roundness*dynamics.response(.roundness,profile)/stretch))
+        let roundness = min(1,max(0.08,profile.roundness*dynamics.response(.roundness,profile,curve:curves[.roundness])/stretch))
         return (baseAngle+profile.angle * .pi/180+modulation+directionAngle,roundness,stretch)
     }
 
@@ -907,13 +877,13 @@ final class BrushStroke {
             return DabDynamics.tipSpacingScale(angle:geometry.angle,along:dynamics.angle,roundness:geometry.roundness)
                 * geometry.stretch
         }
-        return max(0.08,min(1,profile.roundness*dynamics.response(.roundness,profile)))
+        return max(0.08,min(1,profile.roundness*dynamics.response(.roundness,profile,curve:curves[.roundness])))
     }
 
     private func widthScale(_ width: Double) -> Double { profile.spacingFollowsTip == true ? width : 1 }
 
     private func spacingFactor(for dynamics: DabDynamics) -> Double {
-        profile.control(.spacing).input == .off ? 1 : max(0.1,dynamics.response(.spacing,profile)*2)
+        profile.control(.spacing).input == .off ? 1 : max(0.1,dynamics.response(.spacing,profile,curve:curves[.spacing])*2)
     }
 
     private func dab(_ sample: PenSample, recordedDirection: CGVector? = nil, recordedSpeed: Double? = nil) {
@@ -941,7 +911,7 @@ final class BrushStroke {
         let pressureTaper = 0.14 + 0.86 * min(head,tail)
         let pressure = brushUnit(sample.pressure)
         let dynamics = DabDynamics(sequence:sequence,pressure:pressure,tilt:sample.tilt,velocity:speed,direction:heading)
-        func value(_ target: DynamicTarget) -> Double { dynamics.response(target, profile) }
+        func value(_ target: DynamicTarget) -> Double { dynamics.response(target,profile,curve:curves[target]) }
         let sizeFactor = sizeFactor(for:dynamics)
         let radius = max(0.55,settings.diameter*sizeFactor*pressureTaper/2)
         let scatter = brushUnit(profile.scatter)
@@ -951,14 +921,14 @@ final class BrushStroke {
             dy:(brushNoise(sequence &* 11 &+ 2)*2-1)*radius*scatterY),followingStroke:profile.scatterFollowsStroke == true)
         let center = CGPoint(x:sample.point.x-origin.x+scatterOffset.dx,y:sample.point.y-origin.y+scatterOffset.dy)
         let geometry = tipGeometry(for:dynamics)
-        let width = radius*geometry.stretch*(engine.kind == .watercolor
+        let width = radius*geometry.stretch*(engineKind == .watercolor
             ? 1+0.20*waterBloom*brushUnit(profile.waterSettings.water) : 1)
-        let links = engine.kind == .sketch ? recent.filter { point in
+        let links = engineKind == .sketch ? recent.filter { point in
             let distance = hypot(point.x-center.x,point.y-center.y)
             return distance > radius*0.62 && distance < radius*1.85
         }.suffix(4) : []
-        let bristles = engine.kind == .bristle ? Self.bristles(count:5+Int(brushUnit(profile.mediaDensity)*17)) : []
-        let particles = engine.kind == .spray ? Self.particles(sequence:sequence,count:3+Int(brushUnit(profile.sprayRate)*22)) : []
+        let bristles = engineKind == .bristle ? Self.bristles(count:5+Int(brushUnit(profile.mediaDensity)*17)) : []
+        let particles = engineKind == .spray ? Self.particles(sequence:sequence,count:3+Int(brushUnit(profile.sprayRate)*22)) : []
         let fitted = profile.spacingFollowsTip == true
         let spacingWidth = spacingWidth(for:dynamics,geometry:fitted ? geometry : nil)
         let gap = spacing * spacingFactor(for:dynamics) * widthScale(spacingWidth)
@@ -976,14 +946,14 @@ final class BrushStroke {
         let stamp = tipIndex == 0 ? activeStamp : alternateStamps[tipIndex-1]
         let footprint = DabFootprint(center:center,radius:width,cosine:cos(geometry.angle),sine:sin(geometry.angle),roundness:geometry.roundness,
             feather:brushUnit(profile.hardness),profile:profile,tip:settings.tip,stamp:stamp,sequence:sequence,
-            spread:engine.kind == .watercolor ? 1.28 : 1,grainCosine:cos(grainAngle),grainSine:sin(grainAngle),
+            spread:engineKind == .watercolor ? 1.28 : 1,grainCosine:cos(grainAngle),grainSine:sin(grainAngle),
             connections:Array(links),particles:particles,bristles:bristles)
-        if engine.kind == .sketch {
+        if engineKind == .sketch {
             recent.append(center)
             if recent.count>18 { recent.removeFirst() }
         }
-        let smudging = engine.kind == .smudge
-        let liveMedia = !isMask && (engine.kind == .watercolor || engine.kind == .impasto)
+        let smudging = engineKind == .smudge
+        let liveMedia = !isMask && (engineKind == .watercolor || engineKind == .impasto)
         let sourceTiles = liveMedia || (smudging && !profile.sampleMerged) ? layer.tiles : [:]
         var mergedTiles: [TileKey: Tile] = [:]
         if smudging && profile.sampleMerged {
@@ -1011,6 +981,7 @@ final class BrushStroke {
     }
 
     private var dabCoverage = [Double](repeating:0,count:tileSize*tileSize)
+    private var dabPaper = [Double](repeating:0.5,count:tileSize*tileSize)
 
     private func paintDab(_ footprint: DabFootprint, radius: Double, dynamics: DabDynamics, pressureTaper: Double,
                           densityScale: Double, transform: CGAffineTransform, lane: Int,
@@ -1026,7 +997,7 @@ final class BrushStroke {
         let direction = dynamics.direction
         let heading = CGVector(dx:direction.dx*transform.a+direction.dy*transform.c,
                                dy:direction.dx*transform.b+direction.dy*transform.d)
-        func value(_ target: DynamicTarget) -> Double { dynamics.response(target,profile) }
+        func value(_ target: DynamicTarget) -> Double { dynamics.response(target,profile,curve:curves[target]) }
         let basic = profile.basicPressure != false
         let pressure = dynamics.pressure
         let pressureOpacity = profile.control(.opacity).input == .off ? (basic ? 0.35+pressure*0.65 : 1) : value(.opacity)
@@ -1036,14 +1007,14 @@ final class BrushStroke {
         let textured = profile.hasGrain
         let strokeOpacity = brushUnit(settings.opacity)
         let limitsBuildUp = buildsPaint && !isMask && !layer.alphaLocked && strokeOpacity < 1 &&
-            ![.smudge,.watercolor,.impasto].contains(engine.kind) && (profile.paintBlend ?? .normal) == .normal
+            ![.smudge,.watercolor,.impasto].contains(engineKind) && (profile.paintBlend ?? .normal) == .normal
         let alphaLock = layer.alphaLocked && !isMask
         if alphaLock && eraser { return }
         let cap = brushUnit(profile.dabCap)
         let amount = brushUnit(profile.amount), density = brushUnit(profile.density)
-        let smudging = engine.kind == .smudge
-        let water = !isMask && engine.kind == .watercolor
-        let raised = !isMask && engine.kind == .impasto
+        let smudging = engineKind == .smudge
+        let water = !isMask && engineKind == .watercolor
+        let raised = !isMask && engineKind == .impasto
         let liquid = profile.waterSettings
         let wet = brushUnit(liquid.water)
         let oil = profile.impastoSettings
@@ -1077,11 +1048,25 @@ final class BrushStroke {
             centered = pickup*(1-carry)+(loadedColors[lane] ?? pickup)*carry
             loadedColors[lane] = centered
         }
-        let foreground = SIMD4(Float(ink.x),Float(ink.y),Float(ink.z),65535)/65535
+        let foreground = AankaRGBA(r:Float(ink.x)/65535,g:Float(ink.y)/65535,b:Float(ink.z)/65535,a:1)
+        let mixRate = Float(brushUnit(value(.mixing))*(water ? wet*0.58 : brushUnit(oil.pickup)))
+        let pigmentLoad = Float(water ? brushUnit(liquid.pigment) : 1)
+        let brushBlend = profile.paintBlend ?? .normal
+        let brushBlendMode = brushBlend.engineValue
+        let specialBlend = !eraser && brushBlend != .normal && brushBlend != .pass && brushBlend != .dissolve
+        let directionOfLight = oil.lightAngle * .pi/180
+        let impasto = AankaImpasto(light_x:cos(directionOfLight)*footprint.cosine+sin(directionOfLight)*footprint.sine,
+            light_y:sin(directionOfLight)*footprint.cosine-cos(directionOfLight)*footprint.sine,ridge:brushUnit(oil.ridges),
+            thickness:brushUnit(oil.thickness)*(0.40+0.60*pressure),tilt:dynamics.tiltStrength,
+            grain_strength:brushUnit(profile.grainStrength),enabled:raised)
+        let paintColor = eraser ? AankaRGBA16() : AankaRGBA16(r:ink.x,g:ink.y,b:ink.z,a:65535)
         let brightness = Double(ink.x)*0.2126 + Double(ink.y)*0.7152 + Double(ink.z)*0.0722
         let maskLevel = eraser ? layer.maskDefault : UInt16(clamping:Int(brightness.rounded()))
         let first = tileAddress(x0,y0).key,last = tileAddress(x1,y1).key
-        let dab = footprint.nativeDab(for:engine.kind,inverse:lane == 0 ? .identity : inverse)
+        let dab = footprint.nativeDab(for:engineKind,inverse:lane == 0 ? .identity : inverse)
+        let usePaper = textured && (water || raised || grainStrength > 0)
+        let inkSettings = AankaStrokeInk(strength:strength,cap:cap,amount:amount,density:density,density_scale:densityScale,
+            opacity:strokeOpacity,mask_or_eraser:isMask || eraser,builds_paint:buildsPaint,limits_build_up:limitsBuildUp)
         for ty in first.y...last.y {
             for tx in first.x...last.x {
                 let key = TileKey(x:tx,y:ty)
@@ -1094,107 +1079,59 @@ final class BrushStroke {
                 let left = max(x0,tx*tileSize), top = max(y0,ty*tileSize)
                 let right = min(x1,(tx+1)*tileSize-1), bottom = min(y1,(ty+1)*tileSize-1)
                 let width = right-left+1, height = bottom-top+1
-                if let dab {
-                    footprint.readNativeTip { tip in
-                        aanka_sample_dab(dab,tip,Int32(left),Int32(top),width,height,&dabCoverage)
+                footprint.withNativeShape { tip,effects in
+                    aanka_sample_effects_dab(dab,tip,effects,Int32(left),Int32(top),width,height,&dabCoverage)
+                }
+                if usePaper || profile.dual != .none {
+                    footprint.withNativeTexture(origin:origin,strength:grainStrength,
+                        granulation:water ? brushUnit(liquid.granulation) : 0,usesPaper:usePaper) { texture in
+                        aanka_texture_dab(dab,texture,Int32(left),Int32(top),width,height,&dabCoverage,&dabPaper)
                     }
                 }
                 for y in top...bottom {
                     for x in left...right {
-                        let point = CGPoint(x:Double(x)+0.5,y:Double(y)+0.5)
-                        let tipPoint = lane == 0 ? point : point.applying(inverse)
-                        var edge = dab != nil ? dabCoverage[(y-top)*width+x-left] : engine.coverage(tipPoint,dab:footprint)
+                        let sampleIndex = (y-top)*width+x-left
+                        let edge = dabCoverage[sampleIndex]
                         if edge <= 0 { continue }
                         let allowed = selection.map { Double($0.coverage(x+Int(origin.x),y+Int(origin.y))) / 255 } ?? 1
                         if allowed == 0 { continue }
-                        let paper = (water || raised || grainStrength > 0) && textured
-                            ? footprint.texture(CGPoint(x:point.x+origin.x,y:point.y+origin.y)) : 0.5
-                        if grainStrength > 0 && textured {
-                            let modulated = (profile.grainMode ?? .multiply).combine(edge,paper)
-                            edge += (modulated-edge)*grainStrength
-                        }
-                        if water && textured {
-                            edge *= 1+(0.5-paper)*brushUnit(liquid.granulation)*1.15
-                        }
-                        if profile.dual != .none { edge = profile.dualMode.combine(edge,footprint.secondary(tipPoint)) }
+                        let point = CGPoint(x:Double(x)+0.5,y:Double(y)+0.5)
                         let index = (y-ty*tileSize)*tileSize+x-tx*tileSize
                         let offset = index*4
                         let base = buildsPaint ? current : original
                         let originalAlpha = base?.channel(offset+3) ?? (isMask ? layer.maskDefault : 0)
                         if (eraser && !isMask || alphaLock) && originalAlpha == 0 { continue }
-                        let covered = Double(originalAlpha)/65535
-                        let paint = eraser || isMask ? 1 : density+(amount-density)*covered
-                        let dabAlpha = min(cap,brushUnit(edge*strength*paint))
-                        let adjusted = densityScale == 1 ? dabAlpha : min(cap,1-pow(1-dabAlpha,densityScale))
-                        var alpha = UInt16(clamping:Int((adjusted*allowed*65535).rounded()))
-                        if limitsBuildUp && strokeOpacity > 0 {
-                            let previous = Double(peak[index])/65535
-                            let step = min(1,adjusted*allowed/strokeOpacity)*max(0,strokeOpacity-previous)
-                            let next = UInt16(clamping:Int(((previous+step)*65535).rounded()))
-                            alpha = UInt16(clamping:Int((Double(next-peak[index])/max(0.00001,1-previous)).rounded()))
-                            peak[index] = next
-                        }
-                        if alpha == 0 || (!buildsPaint && alpha <= peak[index]) { continue }
-                        if !buildsPaint { peak[index] = alpha }
+                        let result = aanka_stroke_alpha(inkSettings,edge,allowed,originalAlpha,peak.isEmpty ? 0 : peak[index])
+                        if !peak.isEmpty { peak[index] = result.peak }
+                        let alpha = result.alpha
+                        if alpha == 0 { continue }
                         if isMask {
-                            tile.put(SIMD4(0,0,0,mix(maskLevel,originalAlpha,alpha)), at:offset)
-                        } else if smudging {
-                            var picked = centered
-                            if profile.smudgeMode == .smear {
-                                let reach = radius*(0.22+smudgeLength*0.95)
-                                let samplePosition = CGPoint(x:point.x-heading.dx*reach,y:point.y-heading.dy*reach)
-                                let local = source(samplePosition)
-                                let weight = Float(smudgeLength*0.79)
-                                picked = mixBrushPigment(centered,local,weight)
-                            }
-                            let mixed = mixBrushPigment(picked,foreground,colorRate)
-                            let laid = mixed*Float(alpha)
-                            guard laid.w > 0.01 else { continue }
-                            let old = SIMD4(Float(base?.channel(offset) ?? 0),Float(base?.channel(offset+1) ?? 0),
-                                            Float(base?.channel(offset+2) ?? 0),Float(originalAlpha))
-                            let updated: SIMD4<Float>
-                            if profile.smudgePreserveAlpha == true {
-                                guard originalAlpha > 0 else { continue }
-                                let color = laid*(Float(originalAlpha)/laid.w)
-                                let amount = laid.w/65535
-                                updated = color*amount+old*(1-amount)
-                            } else {
-                                updated = laid+old*(1-laid.w/65535)
-                            }
-                            func word(_ index: Int) -> UInt16 { UInt16(clamping:Int(updated[index].rounded())) }
-                            tile.put(SIMD4(word(0),word(1),word(2),word(3)),at:offset)
-                        } else if water || raised {
-                            let previous = SIMD4(Float(base?.channel(offset) ?? 0),Float(base?.channel(offset+1) ?? 0),
-                                                 Float(base?.channel(offset+2) ?? 0),Float(originalAlpha))/65535
-                            let local = source(point)
-                            let picked = centered*0.72+local*0.28
-                            let mixRate = Float(brushUnit(value(.mixing))*(water ? wet*0.58 : brushUnit(oil.pickup)))
-                            let pigmentLoad = Float(water ? brushUnit(liquid.pigment) : 1)
-                            var pigment = foreground*pigmentLoad*(1-mixRate*picked.w)+picked*mixRate
-                            if raised {
-                                let lighting = ImpastoEngine.shade(at:tipPoint,dab:footprint,pressure:pressure,
-                                                                 tilt:dynamics.tiltStrength,paper:paper)
-                                pigment = ImpastoEngine.light(pigment,by:lighting)
-                            }
-                            let lay = pigment*(Float(alpha)/65535)
-                            guard lay.w > 0.00001 else { continue }
-                            let mode = profile.paintBlend ?? .normal
-                            let blended = brushComposite(lay,onto:previous,mode:mode)*65535
-                            func word(_ at: Int) -> UInt16 { UInt16(clamping:Int(blended[at].rounded())) }
-                            tile.put(SIMD4(word(0),word(1),word(2),word(3)),at:offset)
-                        } else if !eraser, let mode = profile.paintBlend, mode != .normal && mode != .pass && mode != .dissolve {
-                            let amount = Float(alpha)/65535
-                            let laid = foreground * amount
-                            let base = SIMD4(Float(base?.channel(offset) ?? 0),Float(base?.channel(offset+1) ?? 0),
-                                             Float(base?.channel(offset+2) ?? 0),Float(originalAlpha))/65535
-                            let pixel = brushComposite(laid, onto: base, mode: mode)*65535
-                            func word(_ i: Int) -> UInt16 { UInt16(clamping:Int(pixel[i].rounded())) }
-                            tile.put(SIMD4(word(0),word(1),word(2),word(3)),at:offset)
+                            tile.put(SIMD4(0,0,0,aanka_mix_channel(maskLevel,originalAlpha,alpha)),at:offset)
                         } else {
-                            let color = eraser ? SIMD4<UInt16>.zero : SIMD4(ink.x,ink.y,ink.z,65535)
-                            tile.put(SIMD4(mix(color.x,base?.channel(offset) ?? 0,alpha),
-                                mix(color.y,base?.channel(offset+1) ?? 0,alpha),mix(color.z,base?.channel(offset+2) ?? 0,alpha),
-                                mix(color.w,originalAlpha,alpha)),at:offset)
+                            let previous = AankaRGBA16(r:base?.channel(offset) ?? 0,g:base?.channel(offset+1) ?? 0,
+                                                       b:base?.channel(offset+2) ?? 0,a:originalAlpha)
+                            var output = AankaRGBA16()
+                            if smudging {
+                                var picked = centered
+                                if profile.smudgeMode == .smear {
+                                    let reach = radius*(0.22+smudgeLength*0.95)
+                                    let samplePosition = CGPoint(x:point.x-heading.dx*reach,y:point.y-heading.dy*reach)
+                                    picked = mixBrushPigment(centered,source(samplePosition),Float(smudgeLength*0.79))
+                                }
+                                guard aanka_smudge_brush_color(nativeBrushColor(picked),foreground,colorRate,
+                                    alpha,previous,profile.smudgePreserveAlpha == true,&output) else { continue }
+                            } else if water || raised {
+                                let tipPoint = raised && lane != 0 ? point.applying(inverse) : point
+                                guard aanka_wet_brush_color(nativeBrushColor(centered),nativeBrushColor(source(point)),
+                                    foreground,mixRate,pigmentLoad,previous,alpha,brushBlendMode,dab,impasto,
+                                    AankaPoint(x:tipPoint.x,y:tipPoint.y),usePaper ? dabPaper[sampleIndex] : 0.5,
+                                    &output) else { continue }
+                            } else if specialBlend {
+                                output = aanka_blend_brush_color(foreground,previous,alpha,brushBlendMode)
+                            } else {
+                                output = aanka_mix_channels(paintColor,previous,alpha)
+                            }
+                            tile.put(SIMD4(output.r,output.g,output.b,output.a),at:offset)
                         }
                         if alphaLock { tile.preserveAlpha(originalAlpha,at:offset) }
                         dirty = true
@@ -1239,8 +1176,4 @@ final class BrushStroke {
         return tile
     }
 
-    private func mix(_ target: UInt16, _ original: UInt16, _ amount: UInt16) -> UInt16 {
-        let alpha = UInt32(amount)
-        return UInt16((UInt32(target) * alpha + UInt32(original) * (65535 - alpha) + 32767) / 65535)
-    }
 }

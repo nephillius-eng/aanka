@@ -32,7 +32,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1216, height: 828),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Aanka"
+        window.title = "Aanka Builders"
         window.minSize = CGSize(width: 820, height: 590)
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -111,10 +111,10 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private func configureMenu() {
         let bar = NSMenu()
         NSApp.mainMenu = bar
-        let application = menu("Aanka", in: bar)
-        application.addItem(withTitle: "About Aanka", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let application = menu("Aanka Builders", in: bar)
+        application.addItem(withTitle: "About Aanka Builders", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         application.addItem(.separator())
-        application.addItem(withTitle: "Quit Aanka", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        application.addItem(withTitle: "Quit Aanka Builders", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let file = menu("File", in: bar)
         item("New Drawing…", #selector(newDrawing), command: .new, in: file)
@@ -126,12 +126,12 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item("Export Current Page…", #selector(exportCurrentPage), in: file)
         item("Import Image as Layer…", #selector(importImage), command: .importImage, in: file)
         item("Import Brushes…", #selector(importBrushes), command: .importBrush, in: file)
-        item("Import Installed Clip Studio Brushes…", #selector(importInstalledClipStudioBrushes), in:file)
+        item("Import Installed Brush Library…", #selector(importInstalledClipStudioBrushes), in:file)
         file.addItem(.separator())
         item("Save", #selector(saveDrawing), command: .save, in: file)
         item("Save As…", #selector(saveAs), command: .saveAs, in: file)
         item("Export PNG…", #selector(exportPNG), command: .exportPNG, in: file)
-        item("Export Photoshop PSD…", #selector(exportPSD), command: .exportPSD, in: file)
+        item("Export Layered PSD…", #selector(exportPSD), command: .exportPSD, in: file)
         item("Export SVG Paths…", #selector(exportSVG), command: .exportSVG, in: file)
         file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -632,7 +632,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [abrType,UTType(filenameExtension:"sut",conformingTo:.data) ?? .data]
         panel.allowsMultipleSelection = true
-        panel.message = "Import Photoshop ABR packs or Clip Studio Paint SUT brushes."
+        panel.message = "Import ABR brush packs or SUT presets."
         guard panel.runModal() == .OK else { return }
         var imported: [ImportedBrush] = []
         var messages: [String] = []
@@ -667,7 +667,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @objc private func importInstalledClipStudioBrushes() {
         guard let installation = InstalledClipStudio.local else {
-            report("Clip Studio Brush Library Unavailable",details:"Aanka could not find the installed Clip Studio Paint brush database.")
+            report("Installed Brush Library Unavailable",details:"Aanka could not find the installed brush database.")
             return
         }
         do {
@@ -682,7 +682,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             }
             let summary = "Added \(incoming.count) brushes. \(result.brushes.count-incoming.count) were already in Aanka."
             let warnings = result.warnings.isEmpty ? "" : "\n\n" + warningText(result.warnings)
-            report("Clip Studio Brush Import",details:summary + warnings)
+            report("Installed Brush Import",details:summary + warnings)
         } catch { present(error) }
     }
 

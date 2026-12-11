@@ -56,7 +56,7 @@ struct ImportedBrush: Identifiable, Codable {
 
 enum BrushLibrary {
     private static var library: URL {
-        URL.applicationSupportDirectory.appendingPathComponent("Aanka/Brush Library.lzfse")
+        URL.applicationSupportDirectory.appendingPathComponent("Aanka Builders/Brush Library.lzfse")
     }
 
     static func load() -> [ImportedBrush] {
@@ -267,7 +267,7 @@ enum ABRReader {
                         descriptors = try DescriptorValue.object(&section, depth: 0)
                     } catch { warnings.append("Some brush settings could not be decoded. Sampled tips remain available.") }
                 } else if tag == "patt", length > 0 {
-                    warnings.append("Photoshop brush textures were omitted.")
+                    warnings.append("ABR brush textures were omitted.")
                 }
                 let padding = (4 - length % 4) % 4
                 if padding > 0, reader.left >= padding,
@@ -377,10 +377,10 @@ enum ABRReader {
                     samples = withSettings + samples.filter { sample in sample.id.map { !used.contains($0) } ?? true }
                 }
                 if approximations > 0 {
-                    warnings.append("\(approximations) Photoshop bristle, airbrush, or erodible presets were converted to Aanka equivalents. Tip physics differ.")
+                    warnings.append("\(approximations) bristle, airbrush, or erodible presets were converted to Aanka equivalents. Tip physics differ.")
                 }
                 if hasUnhandledSettings {
-                    warnings.append("Some Photoshop-only effects or input controllers were omitted.")
+                    warnings.append("Some Source-specific effects or input controllers were omitted.")
                 }
             }
         } else { throw BinaryError.unsupported("ABR version \(version), revision \(count) is unsupported.") }

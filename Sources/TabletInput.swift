@@ -1,35 +1,46 @@
 import AppKit
 
+extension PenSample {
+    init(engine point: AankaPenPoint) {
+        self.init(point:CGPoint(x:point.x,y:point.y),pressure:point.pressure,
+                  tilt:CGVector(dx:point.tilt_x,dy:point.tilt_y),time:point.time)
+    }
+
+    var enginePoint: AankaPenPoint {
+        AankaPenPoint(x:point.x,y:point.y,pressure:pressure,tilt_x:tilt.dx,tilt_y:tilt.dy,time:time)
+    }
+}
+
 struct TabletPoint: Equatable {
     let device: Int
     let sample: PenSample
 
     init(device: Int, point: CGPoint, pressure: Double, tilt: CGVector, time: TimeInterval) {
         self.device = device
-        sample = PenSample(point: point, pressure: pressure.isFinite ? brushUnit(pressure) : 0,
-            tilt: CGVector(dx: Self.axis(tilt.dx), dy: Self.axis(tilt.dy)), time: time)
-    }
-
-    private static func axis(_ value: Double) -> Double {
-        value.isFinite ? max(-1, min(1, value)) : 0
+        let raw = PenSample(point:point,pressure:pressure,tilt:tilt,time:time)
+        sample = PenSample(engine:aanka_normalize_pen(raw.enginePoint))
     }
 }
 
 struct TabletInput {
     private var devices: [Int: NSEvent.PointingDeviceType] = [:]
-    private(set) var contactDevice: Int?
-    private(set) var lastContact: PenSample?
+    private var contact = AankaTabletContact()
     private var lastPoint: TabletPoint?
-    private(set) var sampleCount = 0
-    private(set) var low = 1.0
-    private(set) var high = 0.0
-    private(set) var tiltPeak = 0.0
     private(set) var lastTool = NSEvent.PointingDeviceType.unknown
+
+    init() { aanka_tablet_reset_readings(&contact) }
+
+    var contactDevice: Int? { contact.active ? Int(contact.device) : nil }
+    var lastContact: PenSample? { contact.has_last ? PenSample(engine:contact.last) : nil }
+    var sampleCount: Int { Int(contact.count) }
+    var low: Double { contact.low }
+    var high: Double { contact.high }
+    var tiltPeak: Double { contact.tilt_peak }
 
     mutating func proximity(device: Int, enters: Bool, tool: NSEvent.PointingDeviceType) {
         if enters { devices[device] = tool }
         else {
-            devices.removeValue(forKey: device)
+            devices.removeValue(forKey:device)
             if lastPoint?.device == device { lastPoint = nil }
         }
         lastTool = tool
@@ -43,46 +54,27 @@ struct TabletInput {
     }
 
     func associatedPoint(at point: CGPoint, time: TimeInterval, tolerance: Double) -> TabletPoint? {
-        guard let lastPoint, lastPoint.sample.pressure > 0,
-              abs(time - lastPoint.sample.time) <= 0.008,
-              hypot(point.x - lastPoint.sample.point.x, point.y - lastPoint.sample.point.y) <= tolerance else { return nil }
+        guard let lastPoint,aanka_associate_pen(lastPoint.sample.enginePoint,
+            AankaPoint(x:point.x,y:point.y),time,tolerance) else { return nil }
         return lastPoint
     }
 
     mutating func begin(_ point: TabletPoint) -> Bool {
         observe(point)
-        contactDevice = point.device
-        lastContact = nil
-        _ = advance(point)
+        aanka_tablet_begin(&contact,Int64(point.device),point.sample.enginePoint)
         return devices[point.device] == .eraser
     }
 
     mutating func advance(_ point: TabletPoint) -> PenSample? {
-        let sample = point.sample
-        guard point.device == contactDevice, sample.pressure > 0 else { return nil }
-        if let previous = lastContact {
-            let elapsed = sample.time - previous.time
-            guard elapsed >= 0 else { return nil }
-            if elapsed < 0.002 && sample.point == previous.point && sample.pressure == previous.pressure &&
-                sample.tilt == previous.tilt { return nil }
-        }
-        lastContact = sample
-        sampleCount += 1
-        low = min(low, sample.pressure)
-        high = max(high, sample.pressure)
-        tiltPeak = max(tiltPeak, brushUnit(hypot(sample.tilt.dx, sample.tilt.dy)))
-        return sample
+        aanka_tablet_advance(&contact,Int64(point.device),point.sample.enginePoint) ? point.sample : nil
     }
 
     mutating func end() {
-        contactDevice = nil
-        lastContact = nil
+        aanka_tablet_end(&contact)
         lastPoint = nil
     }
 
-    mutating func resetReadings() {
-        sampleCount = 0; low = 1; high = 0; tiltPeak = 0
-    }
+    mutating func resetReadings() { aanka_tablet_reset_readings(&contact) }
 
     var summary: String {
         let tool = lastTool == .eraser ? "Eraser" : "Pen"
