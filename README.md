@@ -1,12 +1,12 @@
-# Aanka 0.6
+# Aanka 0.7
 
 A native Apple Silicon illustration workspace. The app can launch on macOS 13 or later. The bundled layered PSD codec requires macOS 15 or later.
 
 ## Build and test
 
-With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.6.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
+With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.7.0.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
 
-Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fixtures` to check actual Photoshop PSD and ABR files alongside the synthetic format and raster tests.
+Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fixtures` to check actual Photoshop PSD and ABR files alongside the synthetic format and raster tests. The build, test, release, and archive workflow is in the [Development and Release Guide](docs/DEVELOPMENT-AND-RELEASE.md). See the [0.7.0 release notes](docs/Aanka-0.7.0-release-notes.md) for what changed.
 
 ## Workspace
 
@@ -18,7 +18,7 @@ Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fix
 - Choose a line, Bézier, ellipse, parallel, concentric, or focus guide from **Geometric Rulers**. Move the handles, then use **Done Editing Geometry** to paint. **Use Geometric Ruler for Snapping** switches the active snapping target between geometric and perspective rulers. The ruler is saved with the drawing.
 - Use **Symmetry Ruler → Add Symmetry Ruler** and drag the center or angle handle. Choose up to 12 axes. **Line Symmetry** mirrors strokes across the axes. Turn it off for rotational copies. Erasing affects only the eraser tip under the cursor. The ruler is saved with the drawing.
 - Drag guides from the rulers. Set alignment targets in the Move options bar and toggle grid, guides, and snapping in the ruler menu. Hover over an alignment icon to see its command.
-- Use **File → Import Photoshop Brushes** for ABR packs. Edit size and spacing from an imported preset’s context menu.
+- Use **File → Import Brushes** for Photoshop ABR packs and Clip Studio Paint SUT presets. Edit size and spacing from an imported preset’s context menu.
 
 ## Brushes
 
@@ -58,7 +58,7 @@ Media effects are rendered into the layer pixels and follow layer masks, selecti
 
 ## Desktop workflow
 
-Use **Size**, **Opacity**, or **Angle Curve** in Brush Settings to reach the matching dynamics graph. The selected brush stores its input and curve. Imported packs can be collapsed in Brush Presets. **Continuous Spacing** keeps narrow and lightly pressed tips closer together. Turn it off for a deliberately spaced stamp or pattern.
+Use **Curves** or the graph button next to a parameter in Brush Settings to edit its dynamics. The selected brush stores its input and curve. Imported packs can be collapsed in Brush Presets. **Continuous Spacing** keeps narrow and lightly pressed tips closer together. Turn it off for a deliberately spaced stamp or pattern.
 
 Choose **Free Transform → Scale…** for exact width and height percentages, a center or top-left anchor, and uniform scaling. Preview first, then Apply.
 
