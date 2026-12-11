@@ -186,7 +186,7 @@ enum SVGWriter {
         }
         func visit(_ parent: UUID?, indent: String) {
             for layer in drawing.children(of: parent) {
-                if layer.draftLayer || layer.kind == .raster || layer.kind == .text { continue }
+                if layer.draftLayer || (layer.kind != .vector && layer.kind != .group) { continue }
                 let offset = point(layer.offset)
                 var clip = ""
                 if layer.maskEnabled,let paths = layer.vectorMask {

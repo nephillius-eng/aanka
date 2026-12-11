@@ -26,12 +26,7 @@ enum GradientKind: String, CaseIterable, Identifiable {
     case linear = "Linear", radial = "Radial"
     var id: Self { self }
 
-    func amount(at point: CGPoint,from a: CGPoint,to b: CGPoint) -> Double {
-        let x = b.x-a.x, y = b.y-a.y, dx = point.x-a.x, dy = point.y-a.y
-        let squared = x*x+y*y
-        guard squared > 0.0001 else { return 0 }
-        return brushUnit(self == .radial ? hypot(dx,dy)/squared.squareRoot() : (dx*x+dy*y)/squared)
-    }
+
 }
 
 extension Painting {
@@ -50,22 +45,22 @@ extension Painting {
 
     func paintGradient(_ kind: GradientKind,from start: CGPoint,to end: CGPoint,foreground: Pigment,
                        background: Pigment?,opacity: Double) {
-        let a = toolColor(foreground), b = background.map(toolColor) ?? .zero
+        let gradient = AankaGradient(start:AankaPoint(x:start.x,y:start.y),end:AankaPoint(x:end.x,y:end.y),
+            foreground:toolColor(foreground),background:background.map(toolColor) ?? AankaRGBA(),radial:kind == .radial)
         applyPaint(region:nil,opacity:opacity,action:"Gradient") { x,y in
-            let t = Float(kind.amount(at:CGPoint(x:Double(x)+0.5,y:Double(y)+0.5),from:start,to:end))
-            return a*(1-t)+b*t
+            aanka_gradient_sample(gradient,Double(x)+0.5,Double(y)+0.5)
         }
     }
 
-    private func toolColor(_ pigment: Pigment) -> SIMD4<Float> {
+    private func toolColor(_ pigment: Pigment) -> AankaRGBA {
         let color = pigment.color.cgColor
         let channels = color.converted(to:colorSpace,intent:.defaultIntent,options:nil)?.components
             ?? [Double(pigment.red)/255,Double(pigment.green)/255,Double(pigment.blue)/255,1]
-        return SIMD4(Float(channels[0]),Float(channels[1]),Float(channels[2]),1)
+        return AankaRGBA(r:Float(channels[0]),g:Float(channels[1]),b:Float(channels[2]),a:1)
     }
 
     private func applyPaint(region: SelectionMask?,opacity: Double,action: String,
-                            source: (Int,Int) -> SIMD4<Float>) {
+                            source: (Int,Int) -> AankaRGBA) {
         guard let layer = activeLayer, layer.kind == .raster, editable(layer), !paintingMask, opacity > 0 else { return }
         let canvas = CGRect(x:0,y:0,width:width,height:height)
         var area = canvas
@@ -95,18 +90,11 @@ extension Painting {
                     let selected = Float(selection?.coverage(docX,docY) ?? 255)/255
                     let amount = inside*selected*Float(brushUnit(opacity))
                     guard amount > 0 else { continue }
-                    let ink = source(docX,docY)*amount
-                    guard ink.w > 0 else { continue }
                     let i = ((y-key.y*tileSize)*tileSize+x-key.x*tileSize)*4
-                    let under = SIMD4(Float(tile.channel(i)),Float(tile.channel(i+1)),
-                                     Float(tile.channel(i+2)),Float(tile.channel(i+3)))
-                    if layer.alphaLocked && under.w == 0 { continue }
-                    let lay = layer.alphaLocked ? ink*under.w : ink*65535
-                    let output = lay+under*(1-ink.w)
-                    func word(_ value: Float) -> UInt16 { UInt16(clamping:Int(value.rounded())) }
-                    let value = SIMD4(word(output.x),word(output.y),word(output.z),word(output.w))
-                    if value != SIMD4(tile.channel(i),tile.channel(i+1),tile.channel(i+2),tile.channel(i+3)) {
-                        tile.put(value,at:i)
+                    let under = AankaRGBA16(r:tile.channel(i),g:tile.channel(i+1),b:tile.channel(i+2),a:tile.channel(i+3))
+                    let output = aanka_paint_pixel(under,source(docX,docY),amount,layer.alphaLocked)
+                    if output.r != under.r || output.g != under.g || output.b != under.b || output.a != under.a {
+                        tile.put(SIMD4(output.r,output.g,output.b,output.a),at:i)
                         dirty = true
                     }
                 }

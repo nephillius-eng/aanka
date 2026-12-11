@@ -166,7 +166,7 @@ extension Painting {
 
     func addLayer(_ supplied: PaintLayer? = nil, kind: LayerKind = .raster, prepare: ((CGPoint) -> Void)? = nil) {
         var number = 1
-        let prefix = kind == .group ? "Group" : kind == .vector ? "Vector" : kind == .text ? "Text" : "Layer"
+        let prefix = kind == .group ? "Group" : kind == .vector ? "Vector" : kind == .text ? "Text" : kind == .adjustment ? "Adjustment" : "Layer"
         while layers.contains(where: { $0.name == "\(prefix) \(number)" }) { number += 1 }
         let layer = supplied ?? PaintLayer("\(prefix) \(number)", kind: kind)
         let active = activeLayer

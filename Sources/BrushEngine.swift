@@ -75,13 +75,11 @@ enum StabilizerSpeed: String, CaseIterable, Codable, Identifiable {
     case responsive = "Reduce Lag at Speed"
     var id: Self { self }
 
-    func strength(_ base: Double, speed: Double) -> Double {
-        guard base > 0 else { return 0 }
-        let pace = brushUnit(speed/700)
+    var engineValue: Int32 {
         switch self {
-        case .fixed: return base
-        case .steady: return base+(1-base)*0.38*(1-pace)
-        case .responsive: return base*(1-0.78*pace)
+        case .fixed: AANKA_SPEED_FIXED
+        case .steady: AANKA_SPEED_STEADY
+        case .responsive: AANKA_SPEED_RESPONSIVE
         }
     }
 }
@@ -400,74 +398,36 @@ func brushNoise(_ seed: UInt64) -> Double {
 
 struct StrokeFilter {
     private(set) var last: PenSample
-    private var rawLast: PenSample
-    private var velocity = CGVector.zero
-    private var samples: [CGPoint] = []
-    private(set) var speed: Double = 0
+    private var state = AankaStrokeFilter()
+    var speed: Double { state.speed }
 
     init(start: PenSample) {
         last = start
-        rawLast = start
-        samples = [start.point]
+        aanka_stroke_begin(&state, start.engineSample)
     }
 
     mutating func update(_ raw: PenSample, final: Bool, kind: StabilizerKind, strength: Double,
                          pressureStrength: Double, diameter: Double, speedMode: StabilizerSpeed = .fixed,
                          preserveCorners: Bool = false) -> PenSample {
-        let incoming = CGVector(dx:last.point.x-rawLast.point.x,dy:last.point.y-rawLast.point.y)
-        let dx = raw.point.x - rawLast.point.x, dy = raw.point.y - rawLast.point.y
-        let elapsed = raw.time - rawLast.time
-        if elapsed > 0 && elapsed.isFinite {
-            let latest = Double(hypot(dx, dy)) / max(1.0/240, elapsed)
-            speed += (latest - speed) * 0.32
+        let mode: Int32
+        switch kind {
+        case .none: mode = AANKA_STABILIZER_NONE
+        case .exponential: mode = AANKA_STABILIZER_EXPONENTIAL
+        case .string: mode = AANKA_STABILIZER_STRING
+        case .average: mode = AANKA_STABILIZER_AVERAGE
+        case .inertia: mode = AANKA_STABILIZER_INERTIA
         }
-        rawLast = raw
-        var strength = speedMode.strength(brushUnit(strength),speed:speed)
-        if preserveCorners {
-            let ax = -incoming.dx, ay = -incoming.dy
-            let reach = hypot(ax,ay)*hypot(dx,dy)
-            if reach > 3 && (ax*dx+ay*dy)/reach < 0.15 { strength *= 0.22 }
-        }
-        // Use elapsed time so that the smoothing does not depend on the tablet's report rate.
-        let dt = elapsed > 0 && elapsed.isFinite ? max(1.0/300,min(1.0/24,elapsed)) : 1.0/120
-        var output = raw
-        if final || strength == 0 || kind == .none {
-            velocity = .zero
-        } else {
-            let x = raw.point.x-last.point.x, y = raw.point.y-last.point.y
-            switch kind {
-            case .none: break
-            case .exponential:
-                let response = 0.002 + strength*strength*0.105
-                let alpha = 1-exp(-dt/response)
-                output.point = CGPoint(x:last.point.x+x*alpha, y:last.point.y+y*alpha)
-            case .string:
-                let leash = max(0.5, diameter * strength * 1.35)
-                let distance = hypot(x,y)
-                let advance = distance > leash ? (distance-leash)/distance : 0
-                output.point = CGPoint(x:last.point.x+x*advance, y:last.point.y+y*advance)
-            case .average:
-                let count = 2 + Int((strength * 23).rounded())
-                samples.append(raw.point)
-                if samples.count > count { samples.removeFirst(samples.count-count) }
-                let value = samples.reduce(CGPoint.zero) { CGPoint(x:$0.x+$1.x,y:$0.y+$1.y) }
-                output.point = CGPoint(x:value.x/Double(samples.count),y:value.y/Double(samples.count))
-            case .inertia:
-                let spring = 0.67 - strength*0.52
-                let carry = 0.45 + strength * 0.18
-                velocity = CGVector(dx:velocity.dx*carry+x*spring,dy:velocity.dy*carry+y*spring)
-                let reach = hypot(x,y)
-                let travel = hypot(velocity.dx,velocity.dy)
-                if travel > reach && travel > 0 {
-                    velocity = CGVector(dx:velocity.dx*reach/travel,dy:velocity.dy*reach/travel)
-                }
-                output.point = CGPoint(x:last.point.x+velocity.dx,y:last.point.y+velocity.dy)
-            }
-        }
-        let pressureAlpha = final ? 1 : 1-pow(brushUnit(pressureStrength)*0.85,dt*120)
-        output.pressure = last.pressure + (raw.pressure-last.pressure)*pressureAlpha
-        last = output
-        return output
+        let options = AankaStabilization(kind:mode,speed_mode:speedMode.engineValue,strength:strength,
+            pressure_strength:pressureStrength,diameter:diameter,preserve_corners:preserveCorners)
+        let result = aanka_stroke_update(&state,raw.engineSample,options,final)
+        last = PenSample(point:CGPoint(x:result.x,y:result.y),pressure:result.pressure,tilt:raw.tilt,time:result.time)
+        return last
+    }
+}
+
+private extension PenSample {
+    var engineSample: AankaStrokeSample {
+        AankaStrokeSample(x:point.x,y:point.y,pressure:pressure,time:time)
     }
 }
 

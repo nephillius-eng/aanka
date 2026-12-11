@@ -5,7 +5,6 @@ enum TransformMode: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-private func cross(_ a: CGPoint, _ b: CGPoint) -> Double { a.x * b.y - a.y * b.x }
 private func minus(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: a.x - b.x, y: a.y - b.y) }
 private func plus(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: a.x + b.x, y: a.y + b.y) }
 private func scale(_ a: CGPoint, _ value: Double) -> CGPoint { CGPoint(x: a.x * value, y: a.y * value) }
@@ -52,98 +51,26 @@ struct TransformMapping {
     }
 
     func inverse() -> ((CGPoint) -> CGPoint?)? {
-        if mode != .warp {
-            guard let projection = Homography(quad: controls) else { return nil }
-            return { point in
-                guard let uv = projection.inverse(point), uv.x >= 0, uv.x < 1, uv.y >= 0, uv.y < 1 else { return nil }
-                return CGPoint(x: source.minX + uv.x * source.width, y: source.minY + uv.y * source.height)
-            }
-        }
-        let n = segments, side = n + 1
-        let cells = (0..<n).flatMap { y in (0..<n).map { x in
-            WarpCell(a: controls[y * side + x], b: controls[y * side + x + 1],
-                     c: controls[(y + 1) * side + x], d: controls[(y + 1) * side + x + 1], x: x, y: y)
-        }}
-        guard cells.allSatisfy(\.valid) else { return nil }
-        return { point in
-            for cell in cells where cell.bounds.contains(point) {
-                if let uv = cell.inverse(point) {
-                    return CGPoint(x: source.minX + (Double(cell.x) + uv.x) * source.width / Double(n),
-                                   y: source.minY + (Double(cell.y) + uv.y) * source.height / Double(n))
-                }
-            }
-            return nil
-        }
+        let bounds = AankaRect(x:source.minX,y:source.minY,width:source.width,height:source.height)
+        let points = controls.map { AankaPoint(x:$0.x,y:$0.y) }
+        guard points.count == (mode == .warp ? 9 : 4),
+              let handle = aanka_transform_create(bounds,points,points.count) else { return nil }
+        let mapping = NativeTransform(handle)
+        return { point in mapping.inverse(point) }
     }
 }
 
-private struct Homography {
-    let a: Double, b: Double, c: Double
-    let d: Double, e: Double, f: Double
-    let g: Double, h: Double
+private final class NativeTransform {
+    private let handle: OpaquePointer
 
-    init?(quad: [CGPoint]) {
-        guard quad.count == 4 else { return nil }
-        let p = quad[0], q = quad[1], r = quad[2], s = quad[3]
-        let quads = [p, q, s, r]
-        let corners = (0..<4).map { i in cross(minus(quads[(i + 1) % 4], quads[i]), minus(quads[(i + 2) % 4], quads[(i + 1) % 4])) }
-        guard corners.allSatisfy({ $0 > 0.000001 }) || corners.allSatisfy({ $0 < -0.000001 }) else { return nil }
-        let left = minus(q, s), right = minus(r, s), delta = plus(minus(p, q), minus(s, r))
-        let denominator = cross(left, right)
-        guard abs(denominator) > 0.000001 else { return nil }
-        g = cross(delta, right) / denominator
-        h = cross(left, delta) / denominator
-        a = q.x - p.x + g * q.x; b = r.x - p.x + h * r.x; c = p.x
-        d = q.y - p.y + g * q.y; e = r.y - p.y + h * r.y; f = p.y
-    }
+    init(_ handle: OpaquePointer) { self.handle = handle }
+
+    deinit { aanka_transform_destroy(handle) }
 
     func inverse(_ point: CGPoint) -> CGPoint? {
-        let x = point.x, y = point.y
-        let left = CGPoint(x: a - x * g, y: d - y * g)
-        let right = CGPoint(x: b - x * h, y: e - y * h)
-        let rhs = CGPoint(x: x - c, y: y - f)
-        let det = cross(left, right)
-        guard abs(det) > 0.0000001 else { return nil }
-        return CGPoint(x: cross(rhs, right) / det, y: cross(left, rhs) / det)
-    }
-}
-
-private struct WarpCell {
-    let a, b, c, d: CGPoint
-    let x, y: Int
-    let e, f, g: CGPoint
-    let bounds: CGRect
-
-    init(a: CGPoint, b: CGPoint, c: CGPoint, d: CGPoint, x: Int, y: Int) {
-        self.a = a; self.b = b; self.c = c; self.d = d; self.x = x; self.y = y
-        e = minus(b, a); f = minus(c, a); g = plus(minus(d, b), minus(a, c))
-        let left = min(a.x,b.x,c.x,d.x), right = max(a.x,b.x,c.x,d.x)
-        let top = min(a.y,b.y,c.y,d.y), bottom = max(a.y,b.y,c.y,d.y)
-        bounds = CGRect(x: left, y: top, width: right-left, height: bottom-top).insetBy(dx: -0.01, dy: -0.01)
-    }
-
-    var valid: Bool {
-        [cross(e,f),cross(e,plus(f,g)),cross(plus(e,g),f),cross(plus(e,g),plus(f,g))].allSatisfy { $0 > 0.0001 }
-    }
-
-    func inverse(_ point: CGPoint) -> CGPoint? {
-        let target = minus(point, a)
-        let det = cross(e, f)
-        var u = abs(det) > 0.000001 ? cross(target, f) / det : 0.5
-        var v = abs(det) > 0.000001 ? cross(e, target) / det : 0.5
-        for _ in 0..<12 {
-            let error = minus(plus(plus(scale(e,u), scale(f,v)), scale(g,u*v)), target)
-            if hypot(error.x, error.y) < 0.01 {
-                return u >= 0 && u < 1 && v >= 0 && v < 1 ? CGPoint(x: u, y: v) : nil
-            }
-            let horizontal = plus(e, scale(g,v)), vertical = plus(f, scale(g,u))
-            let jacobian = cross(horizontal, vertical)
-            guard abs(jacobian) > 0.000001 else { return nil }
-            u -= cross(error, vertical) / jacobian
-            v -= cross(horizontal, error) / jacobian
-            if abs(u) > 20 || abs(v) > 20 { return nil }
-        }
-        return nil
+        var mapped = AankaPoint()
+        guard aanka_transform_inverse(handle,AankaPoint(x:point.x,y:point.y),&mapped) else { return nil }
+        return CGPoint(x:mapped.x,y:mapped.y)
     }
 }
 

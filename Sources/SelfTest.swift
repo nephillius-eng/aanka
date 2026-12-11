@@ -1450,3 +1450,54 @@ func runSUTChecks(fixtures: URL) throws {
         print("SUT \(brush.name): tip \(brush.width)×\(brush.height), grain \(expected.grainWidth), \(expected.knots) curve points")
     }
 }
+
+
+func runNativeEngineIntegrationChecks() throws {
+    func check(_ passed: Bool,_ message: String) throws {
+        if !passed { throw TestFailure(description:message) }
+    }
+
+    let painting = Painting()
+    let art = PaintLayer("Color")
+    painting.reset(width:132,height:85,layers:[art],url:nil,clean:true,depth:16)
+    let swatch = Pigment(0x8040C0)
+    painting.paintFigure(.rectangle,from:CGPoint(x:3,y:3),to:CGPoint(x:129,y:82),
+                         weight:1,filled:true,color:swatch,opacity:0.5)
+    let point = CGPoint(x:65.5,y:50.5)
+    let address = tileAddress(65,50)
+    guard let before = painting.renderedTile(address.key) else { throw TestFailure(description:"Missing native engine swatch") }
+    painting.addAdjustment(.invert)
+    guard let adjustment = painting.activeLayer,let corrected = painting.renderedTile(address.key) else {
+        throw TestFailure(description:"Adjustment layer did not render")
+    }
+    try check(corrected.channel(address.index+3) == before.channel(address.index+3) &&
+              abs(Int(corrected.channel(address.index)) + Int(before.channel(address.index)) - Int(before.channel(address.index+3))) <= 1,
+              "Live invert correction preserves the tile alpha in the regular canvas compositor")
+    let mask = SelectionMask.shape(CGPath(rect:CGRect(x:0,y:0,width:64,height:85),transform:nil),width:132,height:85)
+    painting.setSelection(mask,action:"Select left side")
+    painting.addSelectionMask(adjustment)
+    try check(painting.renderedTile(address.key)?.channel(address.index) == before.channel(address.index),
+              "A painted or selected layer mask limits the editable adjustment")
+    painting.undo()
+    try check(painting.renderedTile(address.key)?.channel(address.index) == corrected.channel(address.index),
+              "Undo restores adjustment coverage")
+
+    painting.change(adjustment,\.opacity,0.42,action:"Adjustment Opacity")
+    let contents = try DrawingFiles.contents(from:DrawingFiles.payload(for:painting))
+    try check(contents.layers[1].kind == .adjustment &&
+              contents.layers[1].adjustment?.kind == .invert && contents.layers[1].opacity == 0.42,
+              "Editable adjustment round-trips through the native document")
+    let flattened = try painting.flattenedForExchange()
+    try check(flattened.layers.count == 1 && flattened.layers[0].kind == .raster &&
+              flattened.sample(at:point) == painting.sample(at:point),
+              "Flattened file exchange retains the rendered adjustments")
+
+    let shifted = PaintLayer("Shifted")
+    shifted.offset = CGPoint(x:11,y:-5)
+    painting.reset(width:132,height:85,layers:[shifted],url:nil,clean:true,depth:16)
+    painting.paintFigure(.line,from:CGPoint(x:64.5,y:0),to:CGPoint(x:64.5,y:85),weight:1,
+                         filled:false,color:swatch,opacity:1)
+    let selected = painting.selectionFromColor(at:CGPoint(x:18,y:20),tolerance:0,contiguous:true,merged:false)
+    try check(selected?.coverage(63,20) == 255 && selected?.coverage(65,20) == 0,
+              "Native color selection reads a shifted layer correctly across tile boundaries")
+}

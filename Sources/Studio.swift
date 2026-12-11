@@ -696,6 +696,12 @@ struct Studio: View {
                 panelTitle("Layers", icon: "square.3.layers.3d")
                 Spacer()
                 icon("plus", "Add Raster Layer") { actions.addLayer() }.frame(width: 20)
+                Menu {
+                    ForEach(AdjustmentKind.allCases) { kind in
+                        Button(kind.rawValue) { actions.addAdjustment(kind) }
+                    }
+                } label: { Image(systemName:"circle.lefthalf.filled") }
+                    .menuStyle(.borderlessButton).fixedSize().help("Add Adjustment")
                 icon("folder.badge.plus", "Add Group") { actions.addGroup() }.frame(width: 20)
                 icon("point.topleft.down.to.point.bottomright.curvepath", "Add Vector Layer") { actions.addVectorLayer() }.frame(width: 20)
                 icon("rectangle.inset.filled", "Add Layer Mask") {
@@ -703,11 +709,17 @@ struct Studio: View {
                 }.frame(width: 20).disabled(painting.activeLayer?.mask != nil)
             }
             if let layer = painting.activeLayer {
+                if layer.kind == .adjustment {
+                    Button("Edit " + (layer.adjustment?.kind.rawValue ?? "Adjustment") + "…") {
+                        actions.editAdjustment(layer)
+                    }.disabled(!painting.editable(layer))
+                } else {
                 Picker("Blend mode", selection: Binding(get: { layer.blend }, set: {
                     painting.change(layer, \.blend, $0, action: "Set Blend Mode")
                 })) {
                     ForEach(LayerBlend.allCases.filter { $0 != .pass || layer.kind == .group }, id: \.self) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().frame(maxWidth: .infinity)
+                }
                 valueSlider("Opacity", value: Binding(get: { layer.opacity }, set: { painting.preview(layer, \.opacity, $0) }),
                             range: 0...1, step: 0.01, display: "\(Int((layer.opacity * 100).rounded()))%") { editing in
                     if editing { opacityStart = layer.opacity }
@@ -760,7 +772,9 @@ struct Studio: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(layer.name).font(.system(size: 11, weight: selected ? .semibold : .regular)).lineLimit(1)
                     HStack(spacing: 5) {
-                        if layer.kind != .raster {
+                        if layer.kind == .adjustment {
+                            Image(systemName:"circle.lefthalf.filled")
+                        } else if layer.kind != .raster {
                             Image(systemName: layer.kind == .group ? "folder" : layer.kind == .text ? "textformat" : "point.topleft.down.to.point.bottomright.curvepath")
                         }
                         if layer.clipped { Image(systemName:"arrow.turn.down.right").help("Clipped") }
@@ -792,6 +806,9 @@ struct Studio: View {
                 }
                 .contextMenu {
                     Button("Rename") { rename(layer) }
+                    if layer.kind == .adjustment {
+                        Button("Edit Adjustment…") { actions.editAdjustment(layer) }.disabled(!painting.editable(layer))
+                    }
                     Button("Set as Key Layer") { painting.keyLayer = layer.id; workspace.alignmentTarget = .key }
                     Menu("Color Label") {
                         ForEach(LayerLabel.allCases, id: \.self) { label in

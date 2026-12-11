@@ -121,15 +121,7 @@ struct SelectionMask: Equatable, Codable {
         var result = SelectionMask(width: width, height: height)
         let bounds = path.boundingBoxOfPath.insetBy(dx: -1, dy: -1).intersection(result.canvas)
         for key in keys(in: bounds) {
-            guard let context = CGContext(data: nil, width: tileSize, height: tileSize,
-                bitsPerComponent: 8, bytesPerRow: tileSize, space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue), let bytes = context.data else { continue }
-            context.translateBy(x: -key.rect.minX, y: key.rect.maxY)
-            context.scaleBy(x: 1, y: -1)
-            context.setFillColor(gray: 1, alpha: 1)
-            context.addPath(path)
-            context.fillPath(using: .evenOdd)
-            result.store(Data(bytes: bytes, count: count), at: key)
+            if let pixels = macPathCoverage(path,x:-key.rect.minX,y:key.rect.maxY) { result.store(pixels,at:key) }
         }
         return result
     }
@@ -262,69 +254,14 @@ extension Painting {
     func selectionFromColor(at point: CGPoint, tolerance: Double, contiguous: Bool, merged: Bool, references: Bool = false) -> SelectionMask? {
         let x = Int(floor(point.x)), y = Int(floor(point.y))
         guard x >= 0, y >= 0, x < width, y < height else { return nil }
-        let layer = activeLayer
         let chosen = references ? referenceCompositeIDs : nil
         if chosen?.isEmpty == true { return nil }
-        let composite = merged || references
-        let origin = layer.map(absoluteOffset) ?? .zero
-        var cached: [TileKey: Tile] = [:]
-        var blank: Set<TileKey> = []
-        func sample(_ x: Int, _ y: Int) -> SIMD4<Int32> {
-            let address = tileAddress(composite ? x : x - Int(origin.x.rounded()),
-                                      composite ? y : y - Int(origin.y.rounded()))
-            if blank.contains(address.key) { return .zero }
-            if cached[address.key] == nil {
-                if let chosen {
-                    cached[address.key] = TileCompositor(painting:self,key:address.key,referenceLayers:chosen).render()
-                } else { cached[address.key] = composite ? renderedTile(address.key) : layer?.tiles[address.key] }
-            }
-            guard let tile = cached[address.key] else { blank.insert(address.key); return .zero }
-            return SIMD4(Int32(tile.channel(address.index)), Int32(tile.channel(address.index + 1)),
-                         Int32(tile.channel(address.index + 2)), Int32(tile.channel(address.index + 3)))
-        }
-        let reference = sample(x, y)
-        let threshold = Int32((min(1, max(0, tolerance)) * 65535).rounded())
-        func matches(_ x: Int, _ y: Int) -> Bool {
-            let difference = sample(x, y) &- reference
-            return max(max(abs(difference.x), abs(difference.y)), max(abs(difference.z), abs(difference.w))) <= threshold
-        }
-        var written: [TileKey: Data] = [:]
-        let zero = Data(repeating: 0, count: SelectionMask.count)
-        func mark(_ x: Int, _ y: Int) {
-            let address = tileAddress(x, y)
-            written[address.key, default: zero][address.index / 4] = 255
-        }
-        if contiguous {
-            var visited = Data(repeating: 0, count: width * height)
-            var pending = [y * width + x]
-            while let index = pending.popLast() {
-                let px = index % width, py = index / width
-                if visited[index] != 0 || !matches(px, py) { visited[index] = 1; continue }
-                var left = px, right = px
-                while left > 0, visited[py * width + left - 1] == 0, matches(left - 1, py) { left -= 1 }
-                while right + 1 < width, visited[py * width + right + 1] == 0, matches(right + 1, py) { right += 1 }
-                for column in left...right {
-                    visited[py * width + column] = 1
-                    mark(column, py)
-                    if py > 0, visited[(py - 1) * width + column] == 0,
-                       column == left || visited[(py - 1) * width + column - 1] != 0 || !matches(column - 1, py - 1) {
-                        pending.append((py - 1) * width + column)
-                    }
-                    if py + 1 < height && visited[(py + 1) * width + column] == 0,
-                       column == left || visited[(py + 1) * width + column - 1] != 0 ||
-                           !matches(column - 1, py + 1) {
-                        pending.append((py + 1) * width + column)
-                    }
-                }
-            }
-        } else {
-            for row in 0..<height {
-                for column in 0..<width where matches(column, row) { mark(column, row) }
-            }
-        }
-        var result = SelectionMask(width: width, height: height)
-        for (key, tile) in written { result.store(tile, at: key) }
-        return result
+        let input = SelectionEngineInput(painting:self,layer:activeLayer,merged:merged,references:chosen)
+        let context = Unmanaged.passUnretained(input).toOpaque()
+        let threshold = UInt16((brushUnit(tolerance)*65535).rounded())
+        guard aanka_select_color(Int32(width),Int32(height),Int32(x),Int32(y),threshold,contiguous,
+                                 context,SelectionEngineInput.readTile,SelectionEngineInput.writeTile) else { return nil }
+        return input.result
     }
 
     func deleteSelectedPixels() {

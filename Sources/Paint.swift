@@ -143,7 +143,7 @@ enum LayerBlend: String, Codable, CaseIterable {
     }
 }
 
-enum LayerKind: String, Codable { case raster, vector, group, text }
+enum LayerKind: String, Codable { case raster, vector, group, text, adjustment }
 enum LayerLabel: String, Codable, CaseIterable { case none, red, orange, yellow, green, blue, violet, gray }
 
 final class PaintLayer: Identifiable {
@@ -160,6 +160,7 @@ final class PaintLayer: Identifiable {
     var rulerScope: LayerRulerScope?
     var rulerInsideMask = false
     var vectorMask: [VectorPath]?
+    var adjustment: LayerAdjustment?
     var maskEnabled = true
     var maskLinked = true
     var opacity = 1.0
@@ -195,6 +196,7 @@ final class PaintLayer: Identifiable {
         copy.referenceLayer = referenceLayer
         copy.rulerInsideMask = rulerInsideMask
         copy.vectorMask = vectorMask
+        copy.adjustment = adjustment
         copy.maskEnabled = maskEnabled
         copy.maskLinked = maskLinked
         copy.opacity = opacity

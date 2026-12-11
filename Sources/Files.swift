@@ -59,6 +59,7 @@ private struct StoredLayer: Codable {
     var draftLayer: Bool?
     var referenceLayer: Bool?
     var vectorMask: [VectorPath]?
+    var adjustment: LayerAdjustment?
     var rulerScope: LayerRulerScope?
     var rulerInsideMask: Bool?
     var mask: [StoredTile]?
@@ -76,6 +77,7 @@ private struct StoredLayer: Codable {
         id = layer.id; parent = layer.parent; kind = layer.kind; offset = layer.offset
         label = layer.label; clipped = layer.clipped
         alphaLocked = layer.alphaLocked; draftLayer = layer.draftLayer; referenceLayer = layer.referenceLayer
+        adjustment = layer.adjustment
         vectorMask = layer.vectorMask; rulerScope = layer.rulerScope; rulerInsideMask = layer.rulerInsideMask
         mask = layer.mask?.map(StoredTile.init); maskEnabled = layer.maskEnabled
         maskDefault = layer.maskDefault; maskLinked = layer.maskLinked; paths = layer.paths
@@ -95,6 +97,11 @@ private struct StoredLayer: Codable {
         layer.maskLinked = maskLinked ?? true
         layer.alphaLocked = alphaLocked ?? false; layer.draftLayer = draftLayer ?? false
         layer.referenceLayer = referenceLayer ?? false; layer.vectorMask = vectorMask
+        guard (layer.kind == .adjustment) == (adjustment != nil), adjustment?.valid != false,
+              layer.kind != .adjustment || (tiles.isEmpty && (paths ?? []).isEmpty) else {
+            throw DrawingFileError.invalid
+        }
+        layer.adjustment = adjustment
         layer.rulerScope = rulerScope; layer.rulerInsideMask = rulerInsideMask ?? false
         layer.paths = paths ?? []
         guard lettering?.valid != false, lettering == nil || layer.kind == .text else { throw DrawingFileError.invalid }

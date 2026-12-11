@@ -130,6 +130,17 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item("Add Raster Layer", #selector(addLayer), command: .addLayer, in: layer)
         item("Add Group", #selector(addGroup), command: .addGroup, in: layer)
         item("Add Vector Layer", #selector(addVectorLayer), in: layer)
+        let correction = NSMenuItem(title:"Add Adjustment",action:nil,keyEquivalent:"")
+        let correctionMenu = NSMenu(title:"Add Adjustment")
+        for (index,kind) in AdjustmentKind.allCases.enumerated() {
+            let item = NSMenuItem(title:kind.rawValue,action:#selector(addAdjustmentCommand(_:)),keyEquivalent:"")
+            item.target = self
+            item.tag = index
+            correctionMenu.addItem(item)
+        }
+        correction.submenu = correctionMenu
+        layer.addItem(correction)
+        item("Edit Adjustment…", #selector(editAdjustmentCommand), in:layer)
         item("Edit Text Layer…", #selector(editActiveText), in: layer)
         item("Rasterize Text Layer", #selector(rasterizeActiveText), in: layer)
         item("Duplicate Layer", #selector(duplicateLayer), in: layer)
@@ -381,6 +392,34 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         shortcutsWindow = panel
     }
 
+    @objc private func addAdjustmentCommand(_ sender: NSMenuItem) {
+        if AdjustmentKind.allCases.indices.contains(sender.tag) { addAdjustment(AdjustmentKind.allCases[sender.tag]) }
+    }
+
+    @objc private func editAdjustmentCommand() {
+        if let layer = painting.activeLayer { editAdjustment(layer) }
+    }
+
+    func addAdjustment(_ kind: AdjustmentKind) {
+        workspace.canvas?.discardTransform()
+        workspace.canvas?.commitStroke()
+        painting.addAdjustment(kind)
+    }
+
+    func editAdjustment(_ layer: PaintLayer) {
+        guard let existing = layer.adjustment, painting.editable(layer) else { return }
+        let draft = AdjustmentDraft(existing)
+        let alert = NSAlert()
+        alert.messageText = existing.kind.rawValue
+        alert.addButton(withTitle:"Apply")
+        alert.addButton(withTitle:"Cancel")
+        let view = NSHostingView(rootView:AdjustmentDraftView(draft:draft))
+        view.setFrameSize(view.fittingSize)
+        alert.accessoryView = view
+        guard alert.runModal() == .alertFirstButtonReturn, draft.settings.valid else { return }
+        painting.change(layer,\.adjustment,draft.settings,action:"Edit Adjustment")
+    }
+
     @objc private func duplicateLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.duplicateLayer() }
     @objc private func deleteLayer() { workspace.canvas?.discardTransform(); workspace.canvas?.commitStroke(); painting.removeLayer() }
     @objc private func fit() { workspace.canvas?.fit() }
@@ -606,6 +645,14 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         workspace.canvas?.discardTransform()
         workspace.canvas?.finishPath(closed: false)
         workspace.canvas?.commitStroke()
+        if painting.layers.contains(where:{ $0.kind == .adjustment }) {
+            guard confirm("Export a flattened PSD copy?",details:"This preserves the rendered adjustments in a single raster layer. Save an Aanka drawing to retain editable layers.",
+                          button:"Export Flattened PSD"),
+                  let url = exportLocation(type:psdType,extension:"psd") else { return }
+            do { try PSDCodec.write(painting.flattenedForExchange(),to:url) }
+            catch { present(error) }
+            return
+        }
         var warnings: [String] = []
         if painting.layers.contains(where:{ ($0.kind == .vector && !$0.paths.isEmpty) || $0.lettering != nil }) {
             warnings.append("Vector paths and text will be rasterized in the PSD copy.")
@@ -631,6 +678,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         var warnings: [String] = []
         if painting.layers.contains(where: { $0.lettering != nil }) { warnings.append("Text layers will be omitted.") }
+        if painting.layers.contains(where: { $0.kind == .adjustment }) { warnings.append("Color adjustments apply only to rendered exports.") }
         if painting.layers.contains(where: { $0.kind == .raster && !$0.tiles.isEmpty }) { warnings.append("Raster layers will be omitted.") }
         if painting.layers.contains(where: { $0.kind != .raster && ($0.mask != nil || $0.clipped || ($0.blend != .normal && $0.blend != .pass)) }) {
             warnings.append("Raster masks, clipping, and blend modes will be omitted.")
