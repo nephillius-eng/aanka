@@ -375,6 +375,8 @@ final class Painting: ObservableObject {
         if command.before != command.after { contentVersion &+= 1 }
     }
 
+    func markPageSaved() { savedRevision = revision }
+
     func markSaved(_ url: URL) {
         self.url = url
         savedRevision = revision
@@ -671,6 +673,9 @@ final class BrushStroke {
                 let dx = b.x-a.x, dy = b.y-a.y, segment = hypot(dx,dy)
                 if segment > 0.00001 {
                     direction = CGVector(dx:dx/segment,dy:dy/segment)
+                    let pressure = beginning.pressure+(end.pressure-beginning.pressure)*v
+                    let limit = profile.fillsStrokeGaps ? continuousInterval(pressure:pressure,tilt:end.tilt) : .infinity
+                    remaining = min(remaining,limit)
                     while remaining <= segment {
                         let fraction = remaining/segment
                         let t = u+(v-u)*fraction
@@ -680,7 +685,7 @@ final class BrushStroke {
                                           dy:beginning.tilt.dy+(end.tilt.dy-beginning.tilt.dy)*t),
                             time:beginning.time+(end.time-beginning.time)*t)
                         dab(sample)
-                        remaining += nextSpacing
+                        remaining += min(nextSpacing,limit)
                     }
                     remaining -= segment
                 }
@@ -749,6 +754,24 @@ final class BrushStroke {
         flush()
     }
 
+    private func sizeFactor(for dynamics: DabDynamics) -> Double {
+        if profile.control(.size).input != .off { return max(0.03,dynamics.response(.size,profile)) }
+        return profile.basicPressure == false ? 1 : 0.22+0.78*sqrt(dynamics.pressure)
+    }
+
+    private func continuousInterval(pressure: Double,tilt: CGVector) -> Double {
+        let dynamics = DabDynamics(sequence:ordinal,pressure:brushUnit(pressure),tilt:tilt,
+                                   velocity:filter.speed,direction:direction)
+        return continuousInterval(size:sizeFactor(for:dynamics),
+                                  roundness:profile.roundness*dynamics.response(.roundness,profile))
+    }
+
+    private func continuousInterval(size: Double,roundness: Double,taper: Double = 1) -> Double {
+        let diameter = max(1.1,settings.diameter*size*taper)
+        let narrowWidth = diameter*max(0.08,min(1,roundness))
+        return max(0.22,min(spacing*size*taper,narrowWidth*0.48))
+    }
+
     private func dab(_ sample: PenSample, recordedDirection: CGVector? = nil, recordedSpeed: Double? = nil) {
         guard sample.pressure > 0 else { return }
         lastStamp = sample
@@ -774,10 +797,10 @@ final class BrushStroke {
         let pressure = brushUnit(sample.pressure)
         let dynamics = DabDynamics(sequence:sequence,pressure:pressure,tilt:sample.tilt,velocity:speed,direction:heading)
         func value(_ target: DynamicTarget) -> Double { dynamics.response(target, profile) }
-        let basic = profile.basicPressure != false
-        let sizeControl = profile.control(.size).input
-        let sizeFactor = sizeControl == .off ? (basic ? 0.22+0.78*sqrt(pressure) : 1) : max(0.03,value(.size))
-        nextSpacing = sizeControl == .off ? spacing : max(0.65,spacing*sizeFactor)
+        let sizeFactor = sizeFactor(for:dynamics)
+        nextSpacing = profile.fillsStrokeGaps
+            ? continuousInterval(size:sizeFactor,roundness:profile.roundness*value(.roundness),taper:pressureTaper)
+            : profile.control(.size).input == .off ? spacing : max(0.65,spacing*sizeFactor)
         let radius = max(0.55,settings.diameter*sizeFactor*pressureTaper/2)
         let scatter = brushUnit(profile.scatter)
         let scatterX = max(scatter,value(.scatterX)), scatterY = max(scatter,value(.scatterY))

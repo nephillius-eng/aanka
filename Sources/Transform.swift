@@ -30,6 +30,22 @@ struct TransformMapping {
         return TransformMapping(source: bounds, controls: points, mode: mode)
     }
 
+    var scalePercent: CGSize {
+        let x = minus(controls[1],controls[0]), y = minus(controls[segments+1],controls[0])
+        return CGSize(width:hypot(x.x,x.y)*100/source.width,height:hypot(y.x,y.y)*100/source.height)
+    }
+
+    func scaling(width percentX: Double,height percentY: Double,fromCenter: Bool) -> TransformMapping? {
+        guard mode == .free, (1...1000).contains(percentX), (1...1000).contains(percentY) else { return nil }
+        let size = scalePercent
+        guard size.width > 0, size.height > 0 else { return nil }
+        let horizontal = minus(controls[1],controls[0]), vertical = minus(controls[2],controls[0])
+        let x = scale(horizontal,percentX/size.width), y = scale(vertical,percentY/size.height)
+        let anchor = fromCenter ? plus(controls[0],scale(plus(horizontal,vertical),0.5)) : controls[0]
+        let top = fromCenter ? minus(anchor,scale(plus(x,y),0.5)) : anchor
+        return TransformMapping(source:source,controls:[top,plus(top,x),plus(top,y),plus(plus(top,x),y)],mode:mode)
+    }
+
     var bounds: CGRect {
         let x = controls.map(\.x), y = controls.map(\.y)
         return CGRect(x: x.min()!, y: y.min()!, width: x.max()! - x.min()!, height: y.max()! - y.min()!)

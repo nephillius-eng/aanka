@@ -11,6 +11,7 @@ struct BrushSettingsPanel: View {
     private var profile: Binding<BrushProfile> { $workspace.brushProfile }
 
     var body: some View {
+        ScrollViewReader { scroll in
         ScrollView {
             VStack(alignment:.leading,spacing:8) {
                 HStack {
@@ -29,6 +30,15 @@ struct BrushSettingsPanel: View {
                     )
                     .overlay(Rectangle().strokeBorder(.white.opacity(0.12)))
                     .accessibilityLabel("Live brush stroke preview")
+                HStack(spacing:4) {
+                    ForEach([DynamicTarget.size,.opacity,.rotation],id:\.self) { parameter in
+                        Button(parameter == .rotation ? "Angle Curve" : parameter.rawValue) {
+                            target = parameter
+                            dynamicsOpen = true
+                            DispatchQueue.main.async { scroll.scrollTo("brush-curves",anchor:.top) }
+                        }.font(.system(size:9))
+                    }
+                }
                 slider("Brush Size", Binding(get:{ workspace.activeDiameter },set:{ workspace.activeDiameter = $0 }),
                        range:1...300, caption:"\(Int(workspace.activeDiameter.rounded())) px", step:1)
                 slider("Opacity", $workspace.opacity, range:0.01...1)
@@ -58,9 +68,12 @@ struct BrushSettingsPanel: View {
                 slider("Dab Opacity Cap", profile.dabCap)
                 slider("Hardness", profile.hardness)
                 if workspace.brushProfile.engine != .smudge && workspace.brushProfile.engine != .airbrush {
-                    Toggle("Build Up Paint", isOn: profile.buildUp)
+                    Toggle("Build Up Paint", isOn: profile.buildUp).toggleStyle(.checkbox)
                 }
 
+                Toggle("Continuous Spacing",isOn:Binding(get:{ workspace.brushProfile.fillsStrokeGaps },
+                    set:{ workspace.brushProfile.continuousSpacing = $0 })).toggleStyle(.checkbox)
+                    .help("Keep dabs close on narrow or lightly pressed strokes")
                 Divider()
                 DisclosureGroup("Motion and Stabilization", isExpanded:$motionOpen) {
                     VStack(alignment:.leading,spacing:6) {
@@ -110,10 +123,11 @@ struct BrushSettingsPanel: View {
                 Divider()
                 DisclosureGroup("Dynamics Curves", isExpanded:$dynamicsOpen) {
                     dynamicsControls
-                }
+                }.id("brush-curves")
                 mediaSection
             }.padding(9)
         }.font(.system(size:10)).controlSize(.small)
+        }
     }
 
     private var dynamicsControls: some View {
@@ -144,7 +158,7 @@ struct BrushSettingsPanel: View {
                 VStack(alignment:.leading,spacing:6) {
                     if kind == .smudge {
                         Picker("Pickup", selection:profile.smudgeMode) { ForEach(SmudgeMode.allCases) { Text($0.rawValue).tag($0) } }
-                        Toggle("Sample Merged Layers", isOn:profile.sampleMerged)
+                        Toggle("Sample Merged Layers", isOn:profile.sampleMerged).toggleStyle(.checkbox)
                         slider("Smudge Length", profile.smudgeLength)
                         slider("Foreground Color Rate", profile.colorRate)
                     } else if kind == .watercolor {

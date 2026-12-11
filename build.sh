@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 project_dir="${0:A:h}"
-app_bundle="${1:-${project_dir:h}/outputs/Aanka 0.4.1.app}"
+app_bundle="${1:-${project_dir:h}/outputs/Aanka 0.5.app}"
 build_dir="${project_dir:h}/work/aanka-build"
 mkdir -p "$build_dir" "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources"
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos13.0 -sdk "$(xcrun --show-sdk-path)" \

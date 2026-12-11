@@ -982,3 +982,66 @@ func runColorToolChecks() throws {
     try check(decoded == profile && decoded.quickSettings?.valid == true,
               "Brush quick settings persist with the engine profile")
 }
+
+func runDesktopWorkflowChecks() throws {
+    func check(_ value: @autoclosure () -> Bool,_ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    let painting = Painting()
+    let layer = PaintLayer("Inks")
+    painting.reset(width:240,height:130,layers:[layer],url:nil,clean:true)
+    func thinStroke(_ continuous: Bool, y: Double) {
+        var profile = BrushProfile()
+        profile.continuousSpacing = continuous
+        profile.spacing = 0.65
+        profile.roundness = 0.14
+        profile.angle = 90
+        profile.pressureSmoothing = 0
+        let start = PenSample(point:CGPoint(x:20.5,y:y),pressure:0.8)
+        let stroke = BrushStroke(painting:painting,layer:layer,
+            settings:BrushSettings(tip:.ink,pigment:Pigment(0),diameter:70,opacity:1,smoothing:0,erasing:false,profile:profile),
+            start:start)
+        stroke.advance(to:PenSample(point:CGPoint(x:74.5,y:y),pressure:0.06))
+        stroke.advance(to:PenSample(point:CGPoint(x:208.5,y:y),pressure:0.06),final:true)
+        stroke.finish()
+    }
+    thinStroke(true,y:40.5)
+    thinStroke(false,y:100.5)
+    let white = Pigment(0xFFFFFF)
+    try check((79...198).allSatisfy { painting.sample(at:CGPoint(x:Double($0)+0.5,y:40.5)) != white },
+              "Adaptive spacing keeps a narrow pressure stroke continuous")
+    try check((79...198).contains { painting.sample(at:CGPoint(x:Double($0)+0.5,y:100.5)) == white },
+              "Authored spacing can still make separated dabs")
+
+    let box = CGRect(x:20,y:30,width:40,height:60)
+    let starting = TransformMapping.start(box,mode:.free)
+    let exact = starting.scaling(width:175,height:50,fromCenter:true)
+    try check(exact?.bounds == CGRect(x:5,y:45,width:70,height:30) &&
+              exact?.scalePercent == CGSize(width:175,height:50) &&
+              starting.scaling(width:200,height:100,fromCenter:false)?.bounds.origin == box.origin,
+              "Numeric scale respects independent dimensions and the chosen anchor")
+
+    let second = Painting()
+    second.reset(width:96,height:144,layers:[PaintLayer("Second")],url:nil,clean:true,depth:16)
+    let firstPage = BookPage(name:"Cover",painting:painting)
+    let secondPage = BookPage(name:"Interior",painting:second)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".aankabook")
+    defer { try? FileManager.default.removeItem(at:url) }
+    try BookFiles.save([secondPage,firstPage],selected:secondPage.id,to:url)
+    let opened = try BookFiles.load(url)
+    try check(opened.pages.map(\.id) == [secondPage.id,firstPage.id] && opened.pages.map(\.name) == ["Interior","Cover"] &&
+              opened.selected == secondPage.id && opened.pages[0].painting.depth == 16 &&
+              opened.pages[0].painting.height == 144 &&
+              opened.pages[1].painting.sample(at:CGPoint(x:100.5,y:40.5)) != white,
+              "Books retain independent page art, size, order, names, depth and selected page")
+
+    let swatches = [ColorPalette.Swatch(Pigment(0xB05530),name:"Rust"),
+                    ColorPalette.Swatch(Pigment(0x1050A2),name:"Blue"),
+                    ColorPalette.Swatch(Pigment(0xB05530),name:"Named duplicate")]
+    let palette = ColorPalette(name:"Tests",swatches:swatches)
+    for format in PaletteFormat.allCases {
+        let decoded = try format.decode(format.encode(palette),filename:"Tests")
+        try check(decoded.palette.name == palette.name && decoded.palette.swatches == swatches &&
+                  decoded.omitted == 0, "Named swatches survive \\(format.title) exchange")
+    }
+}

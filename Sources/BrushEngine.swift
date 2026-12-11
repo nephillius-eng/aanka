@@ -176,6 +176,8 @@ struct BrushProfile: Codable, Equatable {
     var dabCap: Double = 1
     var hardness: Double = 1
     var spacing: Double = 0
+    var continuousSpacing: Bool?
+    var fillsStrokeGaps: Bool { continuousSpacing ?? (engine != .spray && engine != .hatching) }
     var angle: Double = 0
     var roundness: Double = 1
     var scatter: Double = 0

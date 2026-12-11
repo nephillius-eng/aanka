@@ -9,6 +9,17 @@ private let primaryInk = Color(red: 0.96, green: 0.93, blue: 0.91)
 private let secondaryInk = Color(red: 0.69, green: 0.65, blue: 0.67)
 private let accent = Color(red: 1, green: 0.53, blue: 0.40)
 
+struct StudioHost: View {
+    @ObservedObject var workspace: Workspace
+    let docks: DockLayout
+    let actions: AankaDelegate
+    var floating: StudioPanel? = nil
+
+    var body: some View {
+        Studio(workspace:workspace,painting:workspace.painting,docks:docks,actions:actions,floating:floating)
+    }
+}
+
 struct Studio: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var painting: Painting
@@ -17,6 +28,7 @@ struct Studio: View {
     var floating: StudioPanel? = nil
     @State private var collapsed: Set<UUID> = []
     @State private var search = ""
+    @State private var closedBrushFolders: Set<String> = []
     @State private var navigatorImage: CGImage?
     @State private var renaming: PaintLayer?
     @State private var name = ""
@@ -40,6 +52,7 @@ struct Studio: View {
                     rulerLine
                     toolOptions.background(sidebar).zIndex(2)
                     rulerLine
+                    if !workspace.pages.isEmpty { pageStrip; rulerLine }
                     if docks.active(.upper) != nil {
                         dock(.upper).frame(height: docks.dimension(.upper, fallback: 145))
                         resize(.upper, vertical: true, fallback: 145, limits: 100...290)
@@ -52,6 +65,7 @@ struct Studio: View {
                             resize(.leading, vertical: false, fallback: 228, limits: 175...325)
                         }
                         CanvasSurface(workspace: workspace)
+                            .id(ObjectIdentifier(painting))
                             .frame(minWidth: 285, maxWidth: .infinity, maxHeight: .infinity).clipped()
                             .accessibilityLabel("Drawing canvas")
                             .overlay(alignment: .leading) { dockDropEdge(.leading, vertical: true) }
@@ -102,6 +116,16 @@ struct Studio: View {
         }
     }
 
+    private var documentName: String {
+        guard !workspace.pages.isEmpty else { return painting.title }
+        return workspace.bookURL?.deletingPathExtension().lastPathComponent ?? "Untitled Book"
+    }
+
+    private var documentChanged: Bool {
+        if workspace.pages.isEmpty { return painting.modified }
+        return workspace.bookStructureChanged || workspace.pages.contains { $0.painting.modified }
+    }
+
     private var toolbar: some View {
         HStack(spacing: 8) {
             Image(systemName: "scribble.variable").font(.system(size: 15, weight: .medium)).foregroundStyle(accent)
@@ -113,8 +137,8 @@ struct Studio: View {
             icon("arrow.uturn.backward", "Undo") { actions.undo() }.disabled(!painting.canUndo)
             icon("arrow.uturn.forward", "Redo") { actions.redo() }.disabled(!painting.canRedo)
             Spacer()
-            Text(painting.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
-            if painting.modified { Circle().fill(accent).frame(width: 5, height: 5).accessibilityLabel("Unsaved changes") }
+            Text(documentName).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            if documentChanged { Circle().fill(accent).frame(width: 5, height: 5).accessibilityLabel("Unsaved changes") }
             Spacer()
             Menu("Export") {
                 Button("PNG…") { actions.exportPNG() }
@@ -338,10 +362,10 @@ struct Studio: View {
             if workspace.selectionTool == .wand || workspace.selectionTool == .color {
                 valueSlider("Tolerance", value: $workspace.selectionTolerance, range: 0...1, step: 0.01,
                             display: "\(Int(workspace.selectionTolerance * 100))%").frame(maxWidth: 170)
-                Toggle("Sample All Layers", isOn: $workspace.selectionMerged).fixedSize()
+                Toggle("Sample All Layers", isOn: $workspace.selectionMerged).toggleStyle(.checkbox).fixedSize()
             } else if [.rectangle,.ellipse].contains(workspace.selectionTool) {
-                Toggle("1:1", isOn: $workspace.selectionSquare).fixedSize()
-                Toggle("Fixed Size", isOn: $workspace.selectionFixed).fixedSize()
+                Toggle("1:1", isOn: $workspace.selectionSquare).toggleStyle(.checkbox).fixedSize()
+                Toggle("Fixed Size", isOn: $workspace.selectionFixed).toggleStyle(.checkbox).fixedSize()
                 if workspace.selectionFixed {
                     TextField("Width", value: $workspace.selectionWidth, format: .number).frame(width: 50)
                     Text("×")
@@ -352,13 +376,41 @@ struct Studio: View {
         }
     }
 
+    private var pageStrip: some View {
+        HStack(spacing:5) {
+            ScrollView(.horizontal,showsIndicators:false) {
+                HStack(spacing:3) {
+                    ForEach(Array(workspace.pages.enumerated()),id:\.element.id) { index,page in
+                        Button { actions.selectPage(page.id) } label: {
+                            Text("\(index+1)  \(page.name)").lineLimit(1).padding(.horizontal,7).frame(height:22)
+                                .background(page.id == workspace.activePage ? accent.opacity(0.18) : .clear)
+                        }.buttonStyle(.plain).help(page.name)
+                    }
+                }
+            }
+            Button { actions.addPage() } label: { Image(systemName:"plus") }.help("Add page")
+            Menu {
+                Button("Rename Page…") { actions.renamePage() }
+                Button("Move Page Left") { actions.movePage(-1) }
+                Button("Move Page Right") { actions.movePage(1) }
+                Button("Export Current Page…") { actions.exportCurrentPage() }
+                Divider()
+                Button("Remove Page…",role:.destructive) { actions.removePage() }
+            } label: { Image(systemName:"ellipsis") }
+            .menuStyle(.borderlessButton).fixedSize().help("Page commands")
+        }.font(.system(size:11)).controlSize(.small).padding(.horizontal,8).frame(height:27).background(chrome)
+    }
+
     private var transformOptions: some View {
         HStack(spacing: 6) {
             Picker("Transform type", selection: $workspace.transformMode) {
                 ForEach(TransformMode.allCases) { Text($0.rawValue).tag($0) }
             }.labelsHidden().fixedSize().onChange(of: workspace.transformMode) { _ in workspace.canvas?.startTransform() }
-            Toggle("Selection Outline Only", isOn: $workspace.transformOutlineOnly).fixedSize()
+            Toggle("Outline Only", isOn: $workspace.transformOutlineOnly).toggleStyle(.checkbox).fixedSize()
                 .onChange(of: workspace.transformOutlineOnly) { _ in workspace.canvas?.startTransform() }
+            if workspace.transformMode == .free {
+                Button("Scale…") { workspace.canvas?.editTransformScale() }.disabled(!workspace.transformActive)
+            }
             Button("Apply") { workspace.canvas?.applyTransform() }.disabled(!workspace.transformActive || workspace.transformError)
             Button("Cancel") { workspace.canvas?.discardTransform() }.disabled(!workspace.transformActive)
             if workspace.transformError { Text("Invalid transform").foregroundStyle(accent) }
@@ -499,7 +551,7 @@ struct Studio: View {
     @ViewBuilder private func panel(_ active: StudioPanel) -> some View {
         switch active {
         case .brushes: brushPanel
-        case .color: StudioColorPanel(workspace:workspace)
+        case .color: StudioColorPanel(workspace:workspace,actions:actions)
         case .layers: layersPanel.disabled(workspace.transformActive)
         case .navigator: navigatorPanel
         case .history: historyPanel
@@ -536,9 +588,15 @@ struct Studio: View {
                         let brushes = workspace.brushes.filter { $0.pack == pack && (search.isEmpty ||
                             $0.name.localizedCaseInsensitiveContains(search) || pack.localizedCaseInsensitiveContains(search)) }
                         if !brushes.isEmpty {
-                            Text(pack.uppercased()).font(.system(size: 9, weight: .semibold)).foregroundStyle(secondaryInk).padding(.top, 8)
+                            Button {
+                                if closedBrushFolders.contains(pack) { closedBrushFolders.remove(pack) }
+                                else { closedBrushFolders.insert(pack) }
+                            } label: {
+                                Label(pack,systemImage:closedBrushFolders.contains(pack) && search.isEmpty ? "chevron.right" : "chevron.down")
+                                    .font(.system(size:10,weight:.semibold)).frame(maxWidth:.infinity,alignment:.leading)
+                            }.buttonStyle(.plain).foregroundStyle(secondaryInk).padding(.top,6)
                         }
-                        ForEach(brushes) { brush in
+                        ForEach(closedBrushFolders.contains(pack) && search.isEmpty ? [] : brushes) { brush in
                             presetRow(brush.name, sample:workspace.sample(for:brush), active: workspace.imported?.id == brush.id) {
                                 workspace.choose(brush); focusCanvas()
                             }.contextMenu {

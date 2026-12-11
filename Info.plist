@@ -7,8 +7,8 @@
     <key>CFBundleDisplayName</key><string>Aanka</string>
     <key>CFBundleExecutable</key><string>Aanka</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.4.1</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleShortVersionString</key><string>0.5.0</string>
+    <key>CFBundleVersion</key><string>6</string>
     <key>CFBundleIconFile</key><string>Aanka</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -20,6 +20,11 @@
         <key>CFBundleTypeRole</key><string>Editor</string>
         <key>LSHandlerRank</key><string>Owner</string>
         <key>LSItemContentTypes</key><array><string>studio.aanka.drawing</string></array>
+    </dict><dict>
+        <key>CFBundleTypeName</key><string>Aanka Book</string>
+        <key>CFBundleTypeRole</key><string>Editor</string>
+        <key>LSHandlerRank</key><string>Owner</string>
+        <key>LSItemContentTypes</key><array><string>studio.aanka.book</string></array>
     </dict></array>
     <key>UTExportedTypeDeclarations</key>
     <array><dict>
@@ -28,6 +33,13 @@
         <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
         <key>UTTypeTagSpecification</key><dict>
             <key>public.filename-extension</key><array><string>aanka</string></array>
+        </dict>
+    </dict><dict>
+        <key>UTTypeIdentifier</key><string>studio.aanka.book</string>
+        <key>UTTypeDescription</key><string>Aanka Book</string>
+        <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+        <key>UTTypeTagSpecification</key><dict>
+            <key>public.filename-extension</key><array><string>aankabook</string></array>
         </dict>
     </dict></array>
 </dict>

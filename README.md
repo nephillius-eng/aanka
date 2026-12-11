@@ -1,10 +1,10 @@
-# Aanka 0.4.1
+# Aanka 0.5
 
 A native Apple Silicon illustration workspace. The app can launch on macOS 13 or later. The bundled layered PSD codec requires macOS 15 or later.
 
 ## Build and test
 
-With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.4.1.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
+With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.5.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
 
 Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fixtures` to check actual Photoshop PSD and ABR files alongside the synthetic format and raster tests.
 
@@ -47,6 +47,16 @@ The Eyedropper can sample the visible composite or active layer at a point or ov
 Press **T** and click the canvas to add text. Select a range in the editor and use **Apply Style** to mix fonts, sizes, and colors. The editor supports bold and italic faces, alignment, tracking, line spacing, and optional wrapping to a width in canvas pixels. Click a text layer on the canvas with the Text tool or use **Layer → Edit Text Layer** to revise it.
 
 Text stays editable in the native drawing. **Layer → Rasterize Text Layer** converts it to paint and can be undone. PNG renders the text, and PSD export offers a rasterized copy. SVG path export omits text.
+
+## Desktop workflow
+
+Use **Size**, **Opacity**, or **Angle Curve** in Brush Settings to reach the matching dynamics graph. The selected brush stores its input and curve. Imported packs can be collapsed in Brush Presets. **Continuous Spacing** keeps narrow and lightly pressed tips closer together. Turn it off for a deliberately spaced stamp or pattern.
+
+Choose **Free Transform → Scale…** for exact width and height percentages, a center or top-left anchor, and uniform scaling. Preview first, then Apply.
+
+Use **File → Start Book from Drawing** to promote the current drawing to a multi-page book. Add or import pages, switch between page tabs, and rename or reorder pages from the page strip. Save the project as `.aankabook`, or export the active page as a regular `.aanka` drawing.
+
+Use the Color dock’s **Manage Palettes** menu to import or export GPL, ACO, or ASE and create named palettes. Aanka uses sRGB swatches and reports conversions or unsupported entries before import.
 
 ## Files
 

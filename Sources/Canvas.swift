@@ -2,13 +2,19 @@ import AppKit
 import SwiftUI
 
 final class Workspace: ObservableObject {
-    let painting = Painting()
+    @Published var painting = Painting()
+    @Published var pages: [BookPage] = []
+    @Published var activePage: UUID?
+    @Published var bookURL: URL?
+    @Published var bookStructureChanged = false
     @Published var tool = PaintTool.brush
     @Published var tip = BrushTip.ink
     @Published var pigment = Pigment(0x292421)
     @Published var alternate = Pigment(0xFFFFFF)
     @Published private(set) var recentColors = ColorBook.read("recent") ?? []
-    @Published private(set) var colorSwatches = ColorBook.read("swatches") ?? ColorBook.defaults.map(Pigment.init)
+    @Published private(set) var colorPalettes = ColorPalette.load()
+    @Published private var selectedPalette = UserDefaults.standard.string(forKey:"aanka.palettes.active")
+        .flatMap { UUID(uuidString:$0) }
     @Published var diameter = BrushTip.ink.diameter { didSet { saveQuickSettings() } }
     @Published var eraserDiameter = 42.0
     @Published var opacity = 1.0 { didSet { saveQuickSettings() } }
@@ -193,15 +199,46 @@ final class Workspace: ObservableObject {
         ColorBook.write(next,"recent")
     }
 
-    func addSwatch(_ color: Pigment) {
-        guard !colorSwatches.contains(color), colorSwatches.count < 256 else { return }
-        colorSwatches.append(color)
-        ColorBook.write(colorSwatches,"swatches")
+    private var activePaletteIndex: Int { colorPalettes.firstIndex { $0.id == selectedPalette } ?? 0 }
+    var activePalette: ColorPalette { colorPalettes[activePaletteIndex] }
+
+    func selectPalette(_ id: UUID) {
+        selectedPalette = id
+        UserDefaults.standard.set(id.uuidString,forKey:"aanka.palettes.active")
     }
 
-    func removeSwatch(_ color: Pigment) {
-        colorSwatches.removeAll { $0 == color }
-        ColorBook.write(colorSwatches,"swatches")
+    func addPalette(_ value: ColorPalette) throws {
+        guard colorPalettes.count < 128 else { throw DrawingFileError.tooLarge }
+        guard value.valid, !colorPalettes.contains(where:{ $0.id == value.id }) else { throw BinaryError.corrupt }
+        colorPalettes.append(value)
+        ColorPalette.save(colorPalettes)
+        selectPalette(value.id)
+    }
+
+    func renamePalette(_ name: String) {
+        guard !name.isEmpty, name.utf16.count <= 256 else { return }
+        colorPalettes[activePaletteIndex].name = name
+        ColorPalette.save(colorPalettes)
+    }
+
+    func addSwatch(_ color: Pigment) {
+        let index = activePaletteIndex
+        guard colorPalettes[index].swatches.count < 4096,
+              !colorPalettes[index].swatches.contains(where:{ $0.pigment == color }) else { return }
+        colorPalettes[index].swatches.append(.init(color))
+        ColorPalette.save(colorPalettes)
+    }
+
+    func changeSwatch(_ index: Int, in id: UUID, name: String?) {
+        guard let palette = colorPalettes.firstIndex(where:{ $0.id == id }),
+              colorPalettes[palette].swatches.indices.contains(index) else { return }
+        if let name {
+            guard name.utf16.count <= 512 else { return }
+            colorPalettes[palette].swatches[index].name = name
+        } else {
+            colorPalettes[palette].swatches.remove(at:index)
+        }
+        ColorPalette.save(colorPalettes)
     }
 
     func swapColors() {
@@ -233,7 +270,7 @@ struct CanvasSurface: NSViewRepresentable {
 
 final class DrawingView: NSView {
     let workspace: Workspace
-    var painting: Painting { workspace.painting }
+    let painting: Painting
     private var stroke: BrushStroke?
     private var airbrushTimer: Timer?
     private var pan = CGPoint.zero
@@ -280,6 +317,7 @@ final class DrawingView: NSView {
 
     init(_ workspace: Workspace) {
         self.workspace = workspace
+        painting = workspace.painting
         super.init(frame: .zero)
         wantsLayer = true
         clipsToBounds = true
@@ -1236,6 +1274,38 @@ final class DrawingView: NSView {
         workspace.transformError = false
         updateAnts()
         needsDisplay = true
+    }
+
+    func editTransformScale() {
+        guard let session = transformSession, session.current.mode == .free else { return }
+        let amount = session.current.scalePercent
+        let alert = NSAlert()
+        alert.messageText = "Scale Selection"
+        alert.addButton(withTitle:"Preview")
+        alert.addButton(withTitle:"Cancel")
+        let w = NSTextField(string:String(format:"%.1f",amount.width))
+        let h = NSTextField(string:String(format:"%.1f",amount.height))
+        let locked = NSButton(checkboxWithTitle:"Uniform Scale",target:nil,action:nil)
+        let anchor = NSPopUpButton(frame:.zero,pullsDown:false)
+        anchor.addItems(withTitles:["Center","Top Left"])
+        let grid = NSGridView(views:[[NSTextField(labelWithString:"Width (%)"),w],
+            [NSTextField(labelWithString:"Height (%)"),h],
+            [NSTextField(labelWithString:"Anchor"),anchor],[NSView(),locked]])
+        grid.frame = CGRect(x:0,y:0,width:250,height:112)
+        grid.rowSpacing = 6
+        alert.accessoryView = grid
+        alert.window.initialFirstResponder = w
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let mapping = session.current.scaling(width:w.doubleValue,
+            height:locked.state == .on ? w.doubleValue : h.doubleValue,fromCenter:anchor.indexOfSelectedItem == 0) else {
+            let message = NSAlert()
+            message.messageText = "Enter a scale between 1% and 1000%."
+            message.runModal()
+            return
+        }
+        session.current = mapping
+        workspace.transformError = !session.preview()
+        selectionChanged()
     }
 
     func discardTransform(restore: Bool = true) {

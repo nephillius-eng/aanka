@@ -26,11 +26,10 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.backgroundColor = NSColor(srgbRed: 0.125, green: 0.122, blue: 0.139, alpha: 1)
-        window.contentViewController = NSHostingController(rootView: Studio(workspace: workspace, painting: painting, docks: docks, actions: self))
+        window.contentViewController = NSHostingController(rootView: StudioHost(workspace:workspace,docks:docks,actions:self))
         docks.makeContent = { [weak self] panel in
             guard let self else { return AnyView(EmptyView()) }
-            return AnyView(Studio(workspace: self.workspace, painting: self.painting, docks: self.docks,
-                                  actions: self, floating: panel))
+            return AnyView(StudioHost(workspace:self.workspace,docks:self.docks,actions:self,floating:panel))
         }
         self.window = window
         workspace.editLettering = { [weak self] in self?.placeOrEditText(at:$0) }
@@ -101,6 +100,10 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let file = menu("File", in: bar)
         item("New Drawing…", #selector(newDrawing), command: .new, in: file)
         item("Open…", #selector(openDrawing), command: .open, in: file)
+        item("Start Book from Drawing", #selector(startBook), in: file)
+        item("Add Blank Page", #selector(addPage), in: file)
+        item("Import Drawing as Page…", #selector(importBookPage), in: file)
+        item("Export Current Page…", #selector(exportCurrentPage), in: file)
         item("Import Image as Layer…", #selector(importImage), command: .importImage, in: file)
         item("Import Photoshop Brushes…", #selector(importBrushes), command: .importBrush, in: file)
         file.addItem(.separator())
@@ -410,31 +413,40 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard (1...DrawingFiles.maximumSide).contains(width.integerValue),
               (1...DrawingFiles.maximumSide).contains(height.integerValue)
         else { present(DrawingFileError.tooLarge); return }
-        workspace.canvas?.commitStroke()
+        finishPageEditing()
         guard confirmReplacement() else { return }
+        leaveBook()
         painting.reset(width: width.integerValue, height: height.integerValue,
                        layers: [PaintLayer("Layer 1")], url: nil, clean: true, depth: depth.indexOfSelectedItem == 1 ? 16 : 8)
     }
 
     @objc func openDrawing() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [DrawingFiles.projectType, psdType, .svg, .image]
+        panel.allowedContentTypes = [DrawingFiles.projectType, BookFiles.type, psdType, .svg, .image]
         panel.message = "Open an Aanka drawing or an image."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         open(url)
     }
 
     private func install(_ contents: DrawingContents, url: URL? = nil, clean: Bool = false) {
-        workspace.canvas?.commitStroke()
+        finishPageEditing()
         guard confirmReplacement() else { return }
-        painting.reset(width: contents.width, height: contents.height, layers: contents.layers, url: url, clean: clean,
-                      depth: contents.depth, profile: contents.profile, guides: contents.guides, selectionChannels: contents.selectionChannels,
-                      perspective: contents.perspective, symmetry: contents.symmetry, geometricRuler: contents.geometricRuler)
+        leaveBook()
+        painting.install(contents,url:url,clean:clean)
     }
 
     private func open(_ url: URL) {
         do {
             switch url.pathExtension.lowercased() {
+            case "aankabook":
+                let book = try BookFiles.load(url)
+                finishPageEditing()
+                guard confirmReplacement() else { return }
+                workspace.pages = book.pages
+                workspace.bookURL = url
+                workspace.bookStructureChanged = false
+                workspace.activePage = nil
+                selectPage(book.pages.first(where:{ $0.id == book.selected })?.id ?? book.pages[0].id)
             case "aanka":
                 install(try DrawingFiles.load(url), url: url, clean: true)
             case "psd":
@@ -612,6 +624,42 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         catch { present(error) }
     }
 
+    func createPalette(_ name: String) {
+        do { try workspace.addPalette(ColorPalette(name:name,swatches:[])) }
+        catch { present(error) }
+    }
+
+    func importPalette() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = PaletteFormat.allCases.compactMap { UTType(filenameExtension:$0.rawValue) }
+        guard panel.runModal() == .OK, let url = panel.url,
+              let format = PaletteFormat(rawValue:url.pathExtension.lowercased()) else { return }
+        do {
+            let bytes = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+            guard bytes <= 4*1024*1024 else { throw DrawingFileError.tooLarge }
+            let result = try format.decode(Data(contentsOf:url),filename:url.deletingPathExtension().lastPathComponent)
+            guard !result.palette.swatches.isEmpty else {
+                throw BinaryError.unsupported("The palette contains no supported swatches.")
+            }
+            var warnings: [String] = []
+            if result.omitted > 0 { warnings.append("\(result.omitted) unsupported entries will be omitted.") }
+            if result.converted > 0 { warnings.append("\(result.converted) CMYK, Lab, or spot colors will become sRGB swatches.") }
+            if result.flattenedGroups { warnings.append("Swatch groups will be combined into one palette.") }
+            if !warnings.isEmpty && !confirm("Import Palette?",details:warningText(warnings),button:"Import") { return }
+            try workspace.addPalette(result.palette)
+        } catch { present(error) }
+    }
+
+    func exportPalette(_ format: PaletteFormat) {
+        let panel = NSSavePanel()
+        if let type = UTType(filenameExtension:format.rawValue) { panel.allowedContentTypes = [type] }
+        let palette = workspace.activePalette
+        panel.nameFieldStringValue = palette.name.replacingOccurrences(of:"/",with:"-")+"."+format.rawValue
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try format.encode(palette).write(to:url,options:.atomic) }
+        catch { present(error) }
+    }
+
     private func exportLocation(type: UTType, extension suffix: String) -> URL? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [type]
@@ -639,12 +687,139 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         alert.runModal()
     }
 
+    private func finishPageEditing() {
+        workspace.canvas?.finishPath(closed:false)
+        workspace.canvas?.commitStroke()
+        workspace.canvas?.discardTransform()
+    }
+
+    private func leaveBook() {
+        guard !workspace.pages.isEmpty else { return }
+        workspace.pages = []
+        workspace.activePage = nil
+        workspace.bookURL = nil
+        workspace.bookStructureChanged = false
+        workspace.painting = Painting()
+    }
+
+    @objc func startBook() {
+        guard workspace.pages.isEmpty else { return }
+        finishPageEditing()
+        let page = BookPage(name:painting.url == nil ? "Page 1" : String(painting.title.prefix(128)),painting:painting)
+        workspace.pages = [page]
+        workspace.activePage = page.id
+        workspace.bookStructureChanged = true
+    }
+
+    func selectPage(_ id: UUID) {
+        guard id != workspace.activePage, let page = workspace.pages.first(where:{ $0.id == id }) else { return }
+        finishPageEditing()
+        workspace.activePage = id
+        workspace.painting = page.painting
+        workspace.quickMask = false
+        workspace.editPerspective = false
+        workspace.editSymmetry = false
+        workspace.editGeometricRuler = false
+        workspace.useGeometricRuler = painting.geometricRuler != nil
+    }
+
+    @objc func addPage() {
+        guard workspace.pages.count < BookFiles.limit else { present(DrawingFileError.tooLarge); return }
+        let source = painting
+        let page = Painting()
+        page.reset(width:source.width,height:source.height,layers:[PaintLayer("Layer 1")],url:nil,clean:true,
+                   depth:source.depth,profile:source.profile)
+        insertPage(BookPage(name:"Page \(workspace.pages.isEmpty ? 2 : workspace.pages.count+1)",painting:page))
+    }
+
+    @objc private func importBookPage() {
+        guard workspace.pages.count < BookFiles.limit else { present(DrawingFileError.tooLarge); return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [DrawingFiles.projectType]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let page = Painting()
+            page.install(try DrawingFiles.load(url),clean:true)
+            insertPage(BookPage(name:String(url.deletingPathExtension().lastPathComponent.prefix(128)),painting:page))
+        } catch { present(error) }
+    }
+
+    private func insertPage(_ page: BookPage) {
+        startBook()
+        let index = workspace.pages.firstIndex { $0.id == workspace.activePage }
+        workspace.pages.insert(page,at:index.map { $0+1 } ?? workspace.pages.count)
+        workspace.bookStructureChanged = true
+        selectPage(page.id)
+    }
+
+    func renamePage() {
+        guard let i = workspace.pages.firstIndex(where:{ $0.id == workspace.activePage }) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename Page"
+        alert.addButton(withTitle:"Rename"); alert.addButton(withTitle:"Cancel")
+        let field = NSTextField(string:workspace.pages[i].name)
+        field.frame.size.width = 240
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf16.count <= 256, name != workspace.pages[i].name else { return }
+        workspace.pages[i].name = name
+        workspace.bookStructureChanged = true
+    }
+
+    func movePage(_ direction: Int) {
+        guard let index = workspace.pages.firstIndex(where:{ $0.id == workspace.activePage }),
+              workspace.pages.indices.contains(index+direction) else { return }
+        workspace.pages.swapAt(index,index+direction)
+        workspace.bookStructureChanged = true
+    }
+
+    func removePage() {
+        guard workspace.pages.count > 1, let index = workspace.pages.firstIndex(where:{ $0.id == workspace.activePage }),
+              confirm("Remove this page?",details:"The page will be removed from the book.",button:"Remove") else { return }
+        let next = workspace.pages[index == 0 ? 1 : index-1].id
+        selectPage(next)
+        workspace.pages.remove(at:index)
+        workspace.bookStructureChanged = true
+    }
+
+    @objc func exportCurrentPage() {
+        finishPageEditing()
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [DrawingFiles.projectType]
+        let name = workspace.pages.first(where:{ $0.id == workspace.activePage })?.name ?? painting.title
+        panel.nameFieldStringValue = name.replacingOccurrences(of:"/",with:"-")+".aanka"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try DrawingFiles.save(painting,to:url) }
+        catch { present(error) }
+    }
+
+    private func saveBook(chooseLocation: Bool) -> Bool {
+        var url = chooseLocation ? nil : workspace.bookURL
+        if url == nil {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [BookFiles.type]
+            panel.nameFieldStringValue = (workspace.bookURL?.deletingPathExtension().lastPathComponent ?? "Untitled Book")+".aankabook"
+            guard panel.runModal() == .OK else { return false }
+            url = panel.url
+        }
+        guard let url else { return false }
+        do {
+            try BookFiles.save(workspace.pages,selected:workspace.activePage,to:url)
+            workspace.pages.forEach { $0.painting.markPageSaved() }
+            workspace.bookURL = url
+            workspace.bookStructureChanged = false
+            return true
+        } catch { present(error); return false }
+    }
+
     @objc func saveDrawing() { _ = save(chooseLocation: false) }
     @objc private func saveAs() { _ = save(chooseLocation: true) }
 
     private func save(chooseLocation: Bool) -> Bool {
-        workspace.canvas?.discardTransform()
-        workspace.canvas?.commitStroke()
+        finishPageEditing()
+        if !workspace.pages.isEmpty { return saveBook(chooseLocation:chooseLocation) }
         var url = chooseLocation ? nil : painting.url
         if url == nil {
             let panel = NSSavePanel()
@@ -684,9 +859,12 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     private func confirmReplacement() -> Bool {
-        guard painting.modified else { return true }
+        let isBook = !workspace.pages.isEmpty
+        let changed = isBook ? workspace.bookStructureChanged || workspace.pages.contains(where:{ $0.painting.modified }) : painting.modified
+        guard changed else { return true }
+        let title = isBook ? workspace.bookURL?.deletingPathExtension().lastPathComponent ?? "Untitled Book" : painting.title
         let alert = NSAlert()
-        alert.messageText = "Save changes to “\(painting.title)”?"
+        alert.messageText = "Save changes to “\(title)”?"
         alert.informativeText = "Save the drawing to keep the changes you made."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
@@ -719,6 +897,8 @@ extension AankaDelegate: NSMenuItemValidation {
             if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable { return true }
             return painting.canRedo
         case #selector(deleteLayer): return painting.layers.count > 1
+        case #selector(startBook): return workspace.pages.isEmpty
+        case #selector(addPage), #selector(importBookPage): return workspace.pages.count < BookFiles.limit
         default: return true
         }
     }

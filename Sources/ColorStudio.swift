@@ -89,6 +89,10 @@ enum ColorBook {
 struct StudioColorPanel: View {
     private enum Model: String, CaseIterable { case hsv = "HSV", rgb = "RGB", hsl = "HSL" }
     @ObservedObject var workspace: Workspace
+    let actions: AankaDelegate
+    private enum NameAction: Equatable { case create, rename, swatch(UUID,Int) }
+    @State private var nameAction: NameAction?
+    @State private var proposedName = ""
     @State private var selection = StudioColor(Pigment(0x292421))
     @State private var background = false
     @State private var model = Model.hsv
@@ -125,21 +129,40 @@ struct StudioColorPanel: View {
 
                 if !workspace.recentColors.isEmpty {
                     Text("Recent Colors").font(.system(size:10,weight:.semibold))
-                    swatches(workspace.recentColors)
+                    swatches(workspace.recentColors.map { ColorPalette.Swatch($0) })
                 }
-                HStack {
-                    Text("Swatches").font(.system(size:10,weight:.semibold))
-                    Spacer()
+                HStack(spacing:5) {
+                    Picker("Palette",selection:Binding(get:{ workspace.activePalette.id },set:workspace.selectPalette)) {
+                        ForEach(workspace.colorPalettes) { Text($0.name).tag($0.id) }
+                    }.labelsHidden().help("Choose a swatch palette")
                     Button { workspace.addSwatch(active) } label: { Image(systemName:"plus") }
                         .help("Save active color").accessibilityLabel("Save active color")
+                    Menu {
+                        Button("New Palette…") { proposedName = ""; nameAction = .create }
+                        Button("Rename Palette…") { proposedName = workspace.activePalette.name; nameAction = .rename }
+                        Divider()
+                        Button("Import Palette…") { actions.importPalette() }
+                        Menu("Export Palette") {
+                            ForEach(PaletteFormat.allCases,id:\.self) { format in
+                                Button(format.title) { actions.exportPalette(format) }
+                            }
+                        }.disabled(workspace.activePalette.swatches.isEmpty)
+                    } label: { Image(systemName:"ellipsis") }
+                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Manage Palettes")
                 }
-                swatches(workspace.colorSwatches,editable:true)
+                let palette = workspace.activePalette
+                swatches(palette.swatches,paletteID:palette.id)
             }.padding(10)
         }
         .controlSize(.small)
         .onAppear { refresh() }
         .onChange(of:active) { _ in refresh() }
         .onChange(of:background) { _ in refresh() }
+        .alert("Palette Name",isPresented:Binding(get:{ nameAction != nil },set:{ if !$0 { nameAction = nil } })) {
+            TextField("Name",text:$proposedName)
+            Button("Save") { saveName() }
+            Button("Cancel",role:.cancel) {}
+        }
     }
 
     private func refresh() {
@@ -245,16 +268,38 @@ struct StudioColorPanel: View {
         }
     }
 
-    private func swatches(_ colors: [Pigment],editable: Bool = false) -> some View {
+    private func saveName() {
+        let value = proposedName.trimmingCharacters(in:.whitespacesAndNewlines)
+        switch nameAction {
+        case .create:
+            if !value.isEmpty { actions.createPalette(value) }
+        case .rename:
+            workspace.renamePalette(value)
+        case .swatch(let id,let index):
+            workspace.changeSwatch(index,in:id,name:value)
+        case nil: break
+        }
+        nameAction = nil
+    }
+
+    private func swatches(_ entries: [ColorPalette.Swatch],paletteID: UUID? = nil) -> some View {
         LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:3),count:8),spacing:3) {
-            ForEach(colors.map(\.hex),id:\.self) { code in
-                if let pigment = StudioColor.parseHex(code) {
+            ForEach(entries.indices,id:\.self) { index in
+                let swatch = entries[index]
+                if let pigment = swatch.pigment {
+                    let title = swatch.name.isEmpty ? "#"+swatch.hex : swatch.name+"  #"+swatch.hex
                     Button { set(StudioColor(pigment,retainedHue:selection.hue)) } label: {
                         Rectangle().fill(Color(nsColor:pigment.color)).frame(height:17)
                             .overlay(Rectangle().strokeBorder(pigment == active ? accent : .white.opacity(0.2)))
-                    }.buttonStyle(.plain).help("#"+code).accessibilityLabel("Color #"+code)
+                    }.buttonStyle(.plain).help(title).accessibilityLabel(title)
                         .contextMenu {
-                            if editable { Button("Remove Swatch") { workspace.removeSwatch(pigment) } }
+                            if let paletteID {
+                                Button("Name Swatch…") {
+                                    proposedName = swatch.name
+                                    nameAction = .swatch(paletteID,index)
+                                }
+                                Button("Remove Swatch") { workspace.changeSwatch(index,in:paletteID,name:nil) }
+                            }
                         }
                 }
             }

@@ -144,10 +144,10 @@ struct DrawingContents {
 enum DrawingFiles {
     static let projectType = UTType("studio.aanka.drawing") ?? UTType(exportedAs: "studio.aanka.drawing")
     static let maximumSide = 8192
-    private static let maximumPayload = 384 * 1024 * 1024
+    static let maximumPayload = 384 * 1024 * 1024
     private static let maximumTiles = 10000
 
-    static func save(_ painting: Painting, to url: URL) throws {
+    static func payload(for painting: Painting) throws -> Data {
         guard painting.layers.count <= 512,
               painting.layers.reduce(0, { $0 + $1.tiles.count + ($1.mask?.count ?? 0) }) <= maximumTiles else {
             throw DrawingFileError.tooLarge
@@ -156,13 +156,18 @@ enum DrawingFiles {
             layers: painting.layers.map(StoredLayer.init), depth: painting.depth, profile: painting.profile, guides: painting.guides,
             perspective: painting.perspective, symmetry: painting.symmetry, geometricRuler: painting.geometricRuler,
             selectionChannels: painting.selectionChannels)
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: scratch) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let payload = try encoder.encode(drawing)
         guard payload.count <= maximumPayload else { throw DrawingFileError.tooLarge }
+        return payload
+    }
+
+    static func save(_ painting: Painting,to url: URL) throws {
+        let payload = try payload(for:painting)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
         try payload.write(to: scratch.appendingPathComponent("drawing.json"))
         let archive = scratch.appendingPathComponent("drawing.zip")
         _ = try process("/usr/bin/zip", ["-q", "-6", archive.path, "drawing.json"], directory: scratch)
@@ -170,7 +175,11 @@ enum DrawingFiles {
     }
 
     static func load(_ url: URL) throws -> DrawingContents {
-        let payload = try process("/usr/bin/unzip", ["-p", url.path, "drawing.json"], directory: nil)
+        let data = try process("/usr/bin/unzip", ["-p", url.path, "drawing.json"], directory: nil)
+        return try contents(from:data)
+    }
+
+    static func contents(from payload: Data) throws -> DrawingContents {
         let saved: StoredDrawing
         do { saved = try JSONDecoder().decode(StoredDrawing.self, from: payload) }
         catch { throw DrawingFileError.invalid }
@@ -280,7 +289,7 @@ enum DrawingFiles {
         return layer
     }
 
-    private static func process(_ executable: String, _ args: [String], directory: URL?) throws -> Data {
+    static func process(_ executable: String,_ args: [String],directory: URL?,limit: Int = maximumPayload) throws -> Data {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
@@ -292,7 +301,7 @@ enum DrawingFiles {
         var data = Data()
         do {
             while let chunk = try output.fileHandleForReading.read(upToCount: 64 * 1024), !chunk.isEmpty {
-                if data.count + chunk.count > maximumPayload { throw DrawingFileError.tooLarge }
+                if data.count + chunk.count > limit { throw DrawingFileError.tooLarge }
                 data.append(chunk)
             }
         } catch {
