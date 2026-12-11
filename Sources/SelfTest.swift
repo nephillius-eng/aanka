@@ -1136,3 +1136,81 @@ func runLiveMediaChecks() throws {
     let restored = try JSONDecoder().decode(BrushProfile.self,from:encoded)
     try check(restored == oil, "Impasto controls persist with the brush preset")
 }
+
+
+func runCompactToolChecks() throws {
+    func check(_ value: @autoclosure () -> Bool,_ message: String) throws {
+        guard value() else { throw TestFailure(description:message) }
+    }
+    let families = BrushFamily.allCases.filter { $0 != .all }
+    for engine in StrokeEngine.allCases {
+        try check(families.filter { $0.contains(engine) }.count == 1,"Each engine has one specific family")
+    }
+    for tip in BrushTip.allCases {
+        try check(families.filter { $0.contains(tip) }.count == 1,"Each built-in tip has one specific family")
+    }
+    for tool in PaintTool.allCases {
+        try check(NSImage(systemSymbolName:tool.icon,accessibilityDescription:nil) != nil,
+                  "The tool rail has an icon for \(tool.rawValue)")
+    }
+
+    let painting = Painting()
+    let layer = PaintLayer("Guide")
+    layer.offset = CGPoint(x:5,y:-4)
+    painting.reset(width:80,height:60,layers:[layer],url:nil,clean:true,depth:16)
+    let red = Pigment(0xB53B40), blue = Pigment(0x3061BB), ink = Pigment(0x25252C)
+    let white = Pigment(0xFFFFFF)
+    painting.paintFigure(.line,from:CGPoint(x:35.5,y:0),to:CGPoint(x:35.5,y:60),weight:3,filled:false,color:ink,opacity:1)
+    let left = CGPoint(x:20,y:20), right = CGPoint(x:55,y:20)
+    guard let connected = painting.selectionFromColor(at:left,tolerance:0,contiguous:true,merged:false),
+          let similar = painting.selectionFromColor(at:left,tolerance:0,contiguous:false,merged:false) else {
+        throw TestFailure(description:"Fill could not find its seed")
+    }
+    try check(connected.coverage(55,20) == 0 && similar.coverage(55,20) == 255,
+              "Contiguous fill cannot cross an ink boundary")
+    let selection = SelectionMask.shape(CGPath(rect:CGRect(x:0,y:0,width:80,height:30),transform:nil),width:80,height:60)
+    painting.setSelection(selection,action:"Select")
+    painting.fill(connected,color:red,opacity:1)
+    try check(painting.sample(at:left) == red && painting.sample(at:right) == white &&
+              painting.sample(at:CGPoint(x:20,y:45)) == white &&
+              layer.tiles.values.allSatisfy { $0.words != nil },
+              "Fill respects selection and layer offset with 16-bit pixels")
+    painting.undo()
+    try check(painting.sample(at:left) == white,"One undo reverses the fill")
+    painting.redo()
+    try check(painting.sample(at:left) == red,"Redo restores the fill")
+
+    let shapes = PaintLayer("Shapes")
+    painting.reset(width:80,height:60,layers:[shapes],url:nil,clean:true)
+    painting.paintFigure(.ellipse,from:CGPoint(x:10,y:10),to:CGPoint(x:50,y:50),weight:4,filled:false,color:ink,opacity:1)
+    try check(painting.sample(at:CGPoint(x:10,y:30)) == ink &&
+              painting.sample(at:CGPoint(x:30,y:30)) == white,"An outlined ellipse has a clear center")
+    shapes.locked = true
+    painting.paintFigure(.rectangle,from:.zero,to:CGPoint(x:70,y:55),weight:1,filled:true,color:red,opacity:1)
+    try check(painting.sample(at:CGPoint(x:30,y:30)) == white,"Figures cannot edit a locked layer")
+
+    let gradient = PaintLayer("Gradient")
+    painting.reset(width:80,height:60,layers:[gradient],url:nil,clean:true,depth:16)
+    let start = CGPoint(x:10.5,y:20.5), end = CGPoint(x:50.5,y:20.5)
+    painting.paintGradient(.linear,from:start,to:end,foreground:blue,background:nil,opacity:1)
+    func alpha(_ x: Int,_ y: Int) -> UInt16 {
+        let address = tileAddress(x,y)
+        return gradient.tiles[address.key]?.channel(address.index+3) ?? 0
+    }
+    try check(alpha(10,20) == 65535 && alpha(30,20) == 32768 && alpha(50,20) == 0,
+              "Transparent linear gradient preserves full 16-bit alpha")
+    painting.undo()
+    painting.paintGradient(.radial,from:start,to:end,foreground:blue,background:red,opacity:1)
+    try check(painting.sample(at:start) == blue && painting.sample(at:end) == red,
+              "Radial gradient follows the drag radius and both color stops")
+
+    let workspace = Workspace()
+    let brushBefore = workspace.liveBrushSample
+    workspace.choose(StrokeEngine.eraser)
+    let eraser = workspace.liveBrushSample
+    try check(workspace.tool == .eraser && eraser.design.engine == .eraser &&
+              eraser.stamp == nil && BrushSampleRenderer.render(eraser) != nil,
+              "Selecting Eraser uses the dedicated eraser and its live preview")
+    workspace.tool = .brush
+    try check(workspace.liveBrushSample == brushBefore,"The paint preset survives switching to eraser")
+}

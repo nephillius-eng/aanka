@@ -16,19 +16,18 @@ final class Workspace: ObservableObject {
     @Published private var selectedPalette = UserDefaults.standard.string(forKey:"aanka.palettes.active")
         .flatMap { UUID(uuidString:$0) }
     @Published var diameter = BrushTip.ink.diameter { didSet { saveQuickSettings() } }
-    @Published var eraserDiameter = 42.0
+    @Published var eraserProfile = BrushProfile.standard(.eraser) {
+        didSet {
+            if eraserProfile != oldValue { storeProfile(eraserProfile, key:Self.eraserKey) }
+        }
+    }
     @Published var opacity = 1.0 { didSet { saveQuickSettings() } }
     @Published var smoothing = 0.24 { didSet { saveQuickSettings() } }
     @Published var enginePreset: StrokeEngine?
     @Published var brushProfile = BrushProfile() {
         didSet {
             guard brushProfile != oldValue, !switchingProfile else { return }
-            profiles[presetKey] = brushProfile
-            saveProfiles?.cancel()
-            let snapshot = profiles
-            let pending = DispatchWorkItem { BrushProfiles.save(snapshot) }
-            saveProfiles = pending
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: pending)
+            storeProfile(brushProfile, key:presetKey)
         }
     }
     private var profiles = BrushProfiles.load()
@@ -69,6 +68,15 @@ final class Workspace: ObservableObject {
     @Published var selectionWidth = 200
     @Published var selectionHeight = 200
     @Published var showTabletInput = false
+    @Published var fillTolerance = 0.10
+    @Published var fillMerged = true
+    @Published var fillContiguous = true
+    @Published var gradientKind = GradientKind.linear
+    @Published var gradientTransparent = false
+    @Published var figureKind = FigureKind.line
+    @Published var figureFilled = false
+    @Published var figureWeight = 4.0
+    @Published var paintToolOpacity = 1.0
     @Published var pickFromLayer = false
     @Published var pickRadius = 0
     @Published var quickMask = false
@@ -86,9 +94,56 @@ final class Workspace: ObservableObject {
         return "tip/" + tip.rawValue
     }
 
-    var brushTitle: String { imported?.name ?? enginePreset?.rawValue ?? tip.rawValue }
+    private static let eraserKey = "engine/" + StrokeEngine.eraser.rawValue
+    private let defaultEraserSettings = BrushQuickSettings(diameter:42,opacity:1,smoothing:0.24)
 
-    init() { readProfile(default: BrushProfile()) }
+    var brushTitle: String {
+        if tool == .eraser { return StrokeEngine.eraser.rawValue }
+        return imported?.name ?? enginePreset?.rawValue ?? tip.rawValue
+    }
+
+    init() {
+        readProfile(default: BrushProfile())
+        if let eraser = profiles[Self.eraserKey] { eraserProfile = eraser }
+    }
+
+    private func storeProfile(_ profile: BrushProfile, key: String) {
+        profiles[key] = profile
+        saveProfiles?.cancel()
+        let snapshot = profiles
+        let pending = DispatchWorkItem { BrushProfiles.save(snapshot) }
+        saveProfiles = pending
+        DispatchQueue.main.asyncAfter(deadline:.now() + 0.18,execute:pending)
+    }
+
+    var eraserSettings: BrushQuickSettings {
+        get { eraserProfile.quickSettings.flatMap { $0.valid ? $0 : nil } ?? defaultEraserSettings }
+        set { eraserProfile.quickSettings = newValue }
+    }
+
+    var activeBrushProfile: BrushProfile {
+        get { tool == .eraser ? eraserProfile : brushProfile }
+        set {
+            if tool == .eraser { eraserProfile = newValue }
+            else { brushProfile = newValue }
+        }
+    }
+
+    var activeOpacity: Double {
+        get { tool == .eraser ? eraserSettings.opacity : opacity }
+        set {
+            if tool == .eraser { eraserSettings.opacity = newValue }
+            else { opacity = newValue }
+        }
+    }
+
+    var activeSmoothing: Double {
+        get { tool == .eraser ? eraserSettings.smoothing : smoothing }
+        set {
+            if tool == .eraser { eraserSettings.smoothing = newValue }
+            else { smoothing = newValue }
+        }
+    }
 
     private var defaultQuickSettings: BrushQuickSettings {
         BrushQuickSettings(diameter:min(300,max(1,imported?.diameter ?? enginePreset?.defaultSize ?? tip.diameter)),
@@ -118,13 +173,18 @@ final class Workspace: ObservableObject {
     }
 
     func resetBrushProfile() {
+        if tool == .eraser {
+            eraserProfile = .standard(.eraser)
+            canvas?.updateCursor()
+            return
+        }
         readProfile(default:imported?.design ?? enginePreset.map(BrushProfile.standard) ?? BrushProfile(),reset:true)
     }
 
     var activeDiameter: Double {
-        get { tool == .eraser ? eraserDiameter : diameter }
+        get { tool == .eraser ? eraserSettings.diameter : diameter }
         set {
-            if tool == .eraser { eraserDiameter = newValue }
+            if tool == .eraser { eraserSettings.diameter = newValue }
             else { diameter = newValue }
             canvas?.updateCursor()
         }
@@ -147,6 +207,10 @@ final class Workspace: ObservableObject {
     }
 
     func choose(_ engine: StrokeEngine) {
+        if engine == .eraser {
+            if let canvas { canvas.changeTool(.eraser) } else { tool = .eraser }
+            return
+        }
         imported = nil
         tip = .ink
         enginePreset = engine
@@ -165,10 +229,12 @@ final class Workspace: ObservableObject {
 
     func sample(for engine: StrokeEngine) -> BrushSampleRequest {
         let key = "engine/" + engine.rawValue
-        if key == presetKey && tool == .brush { return activeBrushSample(detailed:false) }
+        if (key == presetKey && tool == .brush) || (engine == .eraser && tool == .eraser) {
+            return activeBrushSample(detailed:false)
+        }
         let design = profiles[key] ?? .standard(engine)
         let quick = design.quickSettings
-        return BrushSampleRequest(id:key,tip:.ink,design:design,stamp:nil,size:quick?.diameter ?? engine.defaultSize,
+        return BrushSampleRequest(id:key,tip:.ink,design:design,stamp:nil,size:quick?.diameter ?? (engine == .eraser ? defaultEraserSettings.diameter : engine.defaultSize),
                                   opacity:quick?.opacity ?? 1,smoothing:quick?.smoothing ?? 0.24,pigment:Pigment(0xFAEFE1),detailed:false)
     }
 
@@ -185,10 +251,10 @@ final class Workspace: ObservableObject {
     var liveBrushSample: BrushSampleRequest { activeBrushSample(detailed:true) }
 
     private func activeBrushSample(detailed: Bool) -> BrushSampleRequest {
-        var design = brushProfile
-        if tool == .eraser { design.engine = .eraser }
-        return BrushSampleRequest(id:presetKey,tip:tip,design:design,stamp:imported,size:activeDiameter,
-                                  opacity:opacity,smoothing:smoothing,
+        let erasing = tool == .eraser
+        return BrushSampleRequest(id:erasing ? Self.eraserKey : presetKey,tip:erasing ? .ink : tip,
+                                  design:activeBrushProfile,stamp:erasing ? nil : imported,size:activeDiameter,
+                                  opacity:activeOpacity,smoothing:activeSmoothing,
                                   pigment:detailed ? pigment : Pigment(0xFAEFE1),detailed:detailed)
     }
 
@@ -308,6 +374,7 @@ final class DrawingView: NSView {
     private var selectHover: CGPoint?
     private var selectOperation = SelectionMode.replace
     private var selectionEdges: [CGPoint] = []
+    private var paintToolDrag: (start:CGPoint,end:CGPoint)?
     private var quickStroke: QuickSelectionStroke?
     private var quickBefore: SelectionMask?
     private var transformSession: RasterTransform?
@@ -523,6 +590,7 @@ final class DrawingView: NSView {
     private func drawOverlays(in context: CGContext) {
         let page = paper
         if workspace.quickMask { drawQuickMask(in: context) }
+        if let drag = paintToolDrag { drawPaintTool(drag,in:context) }
         if workspace.showGrid {
             context.saveGState()
             context.clip(to: page)
@@ -790,6 +858,21 @@ final class DrawingView: NSView {
             pick(point)
             return
         }
+        if [.fill,.gradient,.figure].contains(workspace.tool) {
+            guard paper.contains(point), canUseRasterPaintTool else { return }
+            let document = documentPoint(point)
+            if workspace.tool == .fill {
+                if let region = painting.selectionFromColor(at:document,tolerance:workspace.fillTolerance,
+                    contiguous:workspace.fillContiguous,merged:workspace.fillMerged) {
+                    painting.fill(region,color:workspace.pigment,opacity:workspace.paintToolOpacity)
+                    workspace.rememberColor(workspace.pigment)
+                }
+            } else {
+                paintToolDrag = (document,document)
+                needsDisplay = true
+            }
+            return
+        }
         guard paper.contains(point), let layer = painting.activeLayer, painting.editable(layer),
               layer.kind == .raster || painting.paintingMask else { return }
         if stroke != nil { commitStroke() }
@@ -797,11 +880,12 @@ final class DrawingView: NSView {
             tabletInput.associatedPoint(at:documentPoint(point), time:event.timestamp, tolerance:2 / zoom)
         let physicalEraser = contact.map { tabletInput.begin($0) } ?? false
         let erasing = workspace.tool == .eraser || physicalEraser
-        let settings = BrushSettings(tip:workspace.tip, pigment:workspace.pigment,
-            diameter:physicalEraser ? workspace.eraserDiameter : workspace.activeDiameter,
-            opacity:workspace.opacity, smoothing:workspace.smoothing, erasing:erasing,
-            stamp:physicalEraser ? nil : workspace.imported,
-            profile:physicalEraser ? .standard(.eraser) : workspace.brushProfile)
+        let settings = BrushSettings(tip:erasing ? .ink : workspace.tip, pigment:workspace.pigment,
+            diameter:erasing ? workspace.eraserSettings.diameter : workspace.activeDiameter,
+            opacity:erasing ? workspace.eraserSettings.opacity : workspace.activeOpacity,
+            smoothing:erasing ? workspace.eraserSettings.smoothing : workspace.activeSmoothing, erasing:erasing,
+            stamp:erasing ? nil : workspace.imported,
+            profile:erasing ? workspace.eraserProfile : workspace.activeBrushProfile)
         var first = contact?.sample ?? mouseSample(event, at:point)
         if workspace.snapAssistants && workspace.assistantStrength > 0 {
             if workspace.useGeometricRuler, let ruler = painting.geometricRuler {
@@ -831,6 +915,11 @@ final class DrawingView: NSView {
         moveCursor(to: point)
         if dragging { dragPan(point); return }
         if sampling { pick(point); return }
+        if paintToolDrag != nil {
+            paintToolDrag?.end = documentPoint(point)
+            needsDisplay = true
+            return
+        }
         if geometricDrag != nil { moveGeometricHandle(to:point); return }
         if symmetryDrag != nil { moveSymmetryHandle(to:point); return }
         if perspectiveDrag != nil { movePerspectivePoint(to:point); return }
@@ -850,6 +939,22 @@ final class DrawingView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let drag = paintToolDrag {
+            paintToolDrag = nil
+            let end = documentPoint(location(event))
+            if hypot(end.x-drag.start.x,end.y-drag.start.y)>0.25 {
+                if workspace.tool == .gradient {
+                    painting.paintGradient(workspace.gradientKind,from:drag.start,to:end,foreground:workspace.pigment,
+                        background:workspace.gradientTransparent ? nil : workspace.alternate,opacity:workspace.paintToolOpacity)
+                } else {
+                    painting.paintFigure(workspace.figureKind,from:drag.start,to:end,weight:workspace.figureWeight,
+                        filled:workspace.figureFilled,color:workspace.pigment,opacity:workspace.paintToolOpacity)
+                }
+                workspace.rememberColor(workspace.pigment)
+            }
+            needsDisplay = true
+            return
+        }
         if geometricDrag != nil {
             moveGeometricHandle(to:location(event))
             if let ruler = geometricDrag?.ruler { painting.setGeometricRuler(ruler,action:"Adjust Geometric Ruler") }
@@ -919,7 +1024,37 @@ final class DrawingView: NSView {
         if perspectiveStroke != nil { perspectiveStroke = nil; needsDisplay = true }
         if perspectiveDrag != nil { perspectiveDrag = nil; needsDisplay = true }
         if symmetryDrag != nil { symmetryDrag = nil; needsDisplay = true }
+        if paintToolDrag != nil { paintToolDrag = nil; needsDisplay = true }
         tabletInput.end()
+    }
+
+    private var canUseRasterPaintTool: Bool {
+        guard let layer = painting.activeLayer else { return false }
+        return layer.kind == .raster && painting.editable(layer) && !painting.paintingMask && !workspace.quickMask
+    }
+
+    private func drawPaintTool(_ drag: (start:CGPoint,end:CGPoint),in context: CGContext) {
+        context.saveGState()
+        context.clip(to:paper)
+        let start = viewPoint(drag.start), end = viewPoint(drag.end)
+        if workspace.tool == .figure {
+            let shape = workspace.figureKind.shape(from:start,to:end,width:workspace.figureWeight*zoom,
+                                                   filled:workspace.figureFilled)
+            context.setFillColor(workspace.pigment.color.withAlphaComponent(workspace.paintToolOpacity).cgColor)
+            context.addPath(shape)
+            context.fillPath()
+        } else {
+            context.setStrokeColor(NSColor.systemOrange.cgColor)
+            context.setLineWidth(1.5)
+            context.beginPath()
+            context.move(to:start)
+            context.addLine(to:end)
+            context.strokePath()
+            for point in [start,end] {
+                context.strokeEllipse(in:CGRect(x:point.x-3,y:point.y-3,width:6,height:6))
+            }
+        }
+        context.restoreGState()
     }
 
     private func pick(_ point: CGPoint) {
@@ -974,6 +1109,7 @@ final class DrawingView: NSView {
             return
         }
         if event.keyCode == 53 {
+            if paintToolDrag != nil { paintToolDrag = nil; needsDisplay = true; return }
             if workspace.editGeometricRuler {
                 geometricDrag = nil
                 workspace.editGeometricRuler = false
@@ -1014,6 +1150,9 @@ final class DrawingView: NSView {
             case .pen: changeTool(.pen)
             case .nodes: changeTool(.nodes)
             case .text: changeTool(.text)
+            case .fill: changeTool(.fill)
+            case .gradient: changeTool(.gradient)
+            case .figure: changeTool(.figure)
             case .select: changeTool(.select)
             case .quickMask: toggleQuickMask()
             case .mirror: workspace.mirror()
@@ -1028,11 +1167,12 @@ final class DrawingView: NSView {
         }
         if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
            let value = event.charactersIgnoringModifiers.flatMap(Int.init), (0...9).contains(value) {
-            workspace.opacity = value == 0 ? 1 : Double(value) / 10
+            workspace.activeOpacity = value == 0 ? 1 : Double(value) / 10
         } else { super.keyDown(with: event) }
     }
 
     func changeTool(_ tool: PaintTool) {
+        paintToolDrag = nil
         if stroke != nil { commitStroke() }
         if tool != .transform { discardTransform() }
         if tool != .select { selectPoints.removeAll(); selectHover = nil }

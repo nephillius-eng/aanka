@@ -3,24 +3,25 @@ import SwiftUI
 struct BrushSettingsPanel: View {
     @ObservedObject var workspace: Workspace
     @State private var target = DynamicTarget.size
+    @State private var tipOpen = false
     @State private var motionOpen = false
     @State private var textureOpen = false
     @State private var dynamicsOpen = false
     @State private var mediaOpen = true
 
-    private var profile: Binding<BrushProfile> { $workspace.brushProfile }
+    private var profile: Binding<BrushProfile> { $workspace.activeBrushProfile }
 
     var body: some View {
         ScrollViewReader { scroll in
         ScrollView {
-            VStack(alignment:.leading,spacing:8) {
+            VStack(alignment:.leading,spacing:4) {
                 HStack {
                     Text(workspace.brushTitle).font(.system(size:11,weight:.semibold)).lineLimit(1)
                     Spacer()
                     Button("Reset") { workspace.resetBrushProfile() }.buttonStyle(.borderless)
                 }
                 BrushSampleView(sample:workspace.liveBrushSample)
-                    .frame(maxWidth:.infinity).frame(height:52)
+                    .frame(maxWidth:.infinity).frame(height:43)
                     .background(
                         LinearGradient(stops:[.init(color:Color(red:0.77,green:0.74,blue:0.69),location:0),
                             .init(color:Color(red:0.77,green:0.74,blue:0.69),location:0.53),
@@ -30,96 +31,98 @@ struct BrushSettingsPanel: View {
                     )
                     .overlay(Rectangle().strokeBorder(.white.opacity(0.12)))
                     .accessibilityLabel("Live brush stroke preview")
-                HStack(spacing:4) {
-                    ForEach([DynamicTarget.size,.opacity,.rotation],id:\.self) { parameter in
-                        Button(parameter == .rotation ? "Angle Curve" : parameter.rawValue) {
-                            target = parameter
-                            dynamicsOpen = true
-                            DispatchQueue.main.async { scroll.scrollTo("brush-curves",anchor:.top) }
-                        }.font(.system(size:9))
-                    }
-                }
-                slider("Brush Size", Binding(get:{ workspace.activeDiameter },set:{ workspace.activeDiameter = $0 }),
-                       range:1...300, caption:"\(Int(workspace.activeDiameter.rounded())) px", step:1)
-                slider("Opacity", $workspace.opacity, range:0.01...1)
-                Picker("Edge", selection:Binding(get:{ workspace.brushProfile.edge ?? .standard },
-                                                  set:{ workspace.brushProfile.edge = $0 })) {
+                slider("Size", $workspace.activeDiameter, range:1...300, unit:"px", step:0.1,
+                       curve:curveAction(.size,scroll))
+                slider("Opacity", $workspace.activeOpacity, range:0.01...1, curve:curveAction(.opacity,scroll))
+                slider("Stabilization", $workspace.activeSmoothing)
+                menu("Anti-aliasing", selection:Binding(get:{ workspace.activeBrushProfile.edge ?? .standard },
+                                                  set:{ workspace.activeBrushProfile.edge = $0 })) {
                     ForEach(BrushEdge.allCases) { Text($0.rawValue).tag($0) }
-                }.accessibilityLabel("Anti-aliasing")
-                Picker("Engine", selection: Binding(get:{ workspace.brushProfile.engine }, set:{ engine in
-                    var design = workspace.brushProfile
-                    let standard = BrushProfile.standard(engine)
-                    design.engine = engine; design.buildUp = standard.buildUp
-                    if engine != .pixel {
-                        design.hardness = standard.hardness
-                        design.flow = standard.flow
-                    }
-                    if engine == .watercolor || engine == .impasto {
-                        design.wetness = standard.wetness
-                        design.spacing = standard.spacing
-                        design.roundness = standard.roundness
-                        if design.grain == .none {
-                            design.grain = standard.grain
-                            design.grainStrength = standard.grainStrength
+                }
+                if workspace.tool != .eraser {
+                    menu("Engine", selection: Binding(get:{ workspace.activeBrushProfile.engine }, set:{ engine in
+                        var design = workspace.activeBrushProfile
+                        let standard = BrushProfile.standard(engine)
+                        design.engine = engine; design.buildUp = standard.buildUp
+                        if engine != .pixel {
+                            design.hardness = standard.hardness
+                            design.flow = standard.flow
                         }
+                        if engine == .watercolor || engine == .impasto {
+                            design.wetness = standard.wetness
+                            design.spacing = standard.spacing
+                            design.roundness = standard.roundness
+                            if design.grain == .none {
+                                design.grain = standard.grain
+                                design.grainStrength = standard.grainStrength
+                            }
+                        }
+                        workspace.activeBrushProfile = design
+                    })) {
+                        ForEach(StrokeEngine.allCases.filter { $0 != .eraser }) { Text($0.rawValue).tag($0) }
                     }
-                    workspace.brushProfile = design
-                })) {
-                    ForEach(StrokeEngine.allCases) { Text($0.rawValue).tag($0) }
                 }
-                Picker("Paint Blend", selection:Binding(get:{ workspace.brushProfile.paintBlend ?? .normal },
-                                                       set:{ workspace.brushProfile.paintBlend = $0 })) {
-                    ForEach(LayerBlend.allCases.filter { $0 != .pass && $0 != .dissolve },id:\.self) { Text($0.rawValue).tag($0) }
+                if workspace.tool != .eraser {
+                    menu("Paint Blend", selection:Binding(get:{ workspace.activeBrushProfile.paintBlend ?? .normal },
+                                                           set:{ workspace.activeBrushProfile.paintBlend = $0 })) {
+                        ForEach(LayerBlend.allCases.filter { $0 != .pass && $0 != .dissolve },id:\.self) { Text($0.rawValue).tag($0) }
+                    }
                 }
-                slider("Flow", profile.flow)
-                slider("Amount of Paint", profile.amount)
-                slider("Density of Paint", profile.density)
-                slider("Dab Opacity Cap", profile.dabCap)
-                slider("Hardness", profile.hardness)
-                if workspace.brushProfile.engine != .smudge && workspace.brushProfile.engine != .airbrush {
-                    Toggle("Build Up Paint", isOn: profile.buildUp).toggleStyle(.checkbox)
+                slider("Flow", profile.flow, curve:curveAction(.flow,scroll))
+                slider("Tip Angle", profile.angle, range:-180...180, degree:true, curve:curveAction(.rotation,scroll))
+                mediaSection
+                Divider()
+                DisclosureGroup("Tip and Paint",isExpanded:$tipOpen) {
+                    VStack(alignment:.leading,spacing:4) {
+                        slider("Hardness", profile.hardness)
+                        slider("Roundness", profile.roundness, range:0.08...1,curve:curveAction(.roundness,scroll))
+                        slider("Dab Opacity Cap", profile.dabCap)
+                        if workspace.tool != .eraser {
+                            slider("Amount of Paint", profile.amount)
+                            slider("Paint Density", profile.density)
+                            if workspace.activeBrushProfile.engine != .smudge && workspace.activeBrushProfile.engine != .airbrush {
+                                Toggle("Build Up Paint", isOn:profile.buildUp).toggleStyle(.checkbox)
+                            }
+                        }
+                    }.padding(.top,4)
                 }
-
-                Toggle("Continuous Spacing",isOn:Binding(get:{ workspace.brushProfile.fillsStrokeGaps },
-                    set:{ workspace.brushProfile.continuousSpacing = $0 })).toggleStyle(.checkbox)
-                    .help("Keep dabs close on narrow or lightly pressed strokes")
                 Divider()
                 DisclosureGroup("Motion and Stabilization", isExpanded:$motionOpen) {
                     VStack(alignment:.leading,spacing:6) {
-                        Picker("Position Filter", selection:profile.stabilizer) {
+                        menu("Position Filter", selection:profile.stabilizer) {
                             ForEach(StabilizerKind.allCases) { Text($0.rawValue).tag($0) }
                         }
-                        slider("Stabilization Strength", $workspace.smoothing)
                         slider("Pressure Smoothing", profile.pressureSmoothing)
-                        slider("Spacing", profile.spacing, range:0...1.5, caption:workspace.brushProfile.spacing == 0 ? "Auto" : nil)
-                        slider("Tip Angle", profile.angle, range:-180...180, degree:true)
-                        slider("Roundness", profile.roundness, range:0.08...1)
+                        slider("Spacing", profile.spacing, range:0...1.5).help("Set to 0 for automatic spacing")
+                        Toggle("Continuous Spacing",isOn:Binding(get:{ workspace.activeBrushProfile.fillsStrokeGaps },
+                            set:{ workspace.activeBrushProfile.continuousSpacing = $0 })).toggleStyle(.checkbox)
+                            .help("Keep dabs close on narrow or lightly pressed strokes")
                         slider("Scatter", profile.scatter)
-                        slider("Start Taper", Binding(get:{ workspace.brushProfile.startTaper ?? 0 },
-                                                      set:{ workspace.brushProfile.startTaper = $0 }))
-                        slider("End Taper", Binding(get:{ workspace.brushProfile.endTaper ?? 0 },
-                                                    set:{ workspace.brushProfile.endTaper = $0 }))
+                        slider("Start Taper", Binding(get:{ workspace.activeBrushProfile.startTaper ?? 0 },
+                                                      set:{ workspace.activeBrushProfile.startTaper = $0 }))
+                        slider("End Taper", Binding(get:{ workspace.activeBrushProfile.endTaper ?? 0 },
+                                                    set:{ workspace.activeBrushProfile.endTaper = $0 }))
                     }.padding(.top,6)
                 }
                 Divider()
                 DisclosureGroup("Texture and Dual Tip", isExpanded:$textureOpen) {
                     VStack(alignment:.leading,spacing:6) {
-                        Picker("Texture", selection:profile.grain) {
+                        menu("Texture", selection:profile.grain) {
                             ForEach(BrushTexture.allCases) { Text($0.rawValue).tag($0) }
                         }
-                        if workspace.brushProfile.grain != .none {
-                            Picker("Grain Blend", selection:Binding(get:{ workspace.brushProfile.grainMode ?? .multiply },
-                                                                    set:{ workspace.brushProfile.grainMode = $0 })) {
+                        if workspace.activeBrushProfile.grain != .none {
+                            menu("Grain Blend", selection:Binding(get:{ workspace.activeBrushProfile.grainMode ?? .multiply },
+                                                                    set:{ workspace.activeBrushProfile.grainMode = $0 })) {
                                 ForEach(AlphaCombine.allCases) { Text($0.rawValue).tag($0) }
                             }
                             slider("Grain Strength", profile.grainStrength)
                             slider("Grain Scale", profile.grainScale, range:0.2...5)
                         }
-                        Picker("Secondary Tip", selection:profile.dual) {
-                            ForEach(DualTip.allCases.filter { $0 != .sampled || workspace.brushProfile.dualBitmap != nil }) { Text($0.rawValue).tag($0) }
+                        menu("Secondary Tip", selection:profile.dual) {
+                            ForEach(DualTip.allCases.filter { $0 != .sampled || workspace.activeBrushProfile.dualBitmap != nil }) { Text($0.rawValue).tag($0) }
                         }
-                        if workspace.brushProfile.dual != .none {
-                            Picker("Combine", selection:profile.dualMode) {
+                        if workspace.activeBrushProfile.dual != .none {
+                            menu("Combine", selection:profile.dualMode) {
                                 ForEach(AlphaCombine.allCases) { Text($0.rawValue).tag($0) }
                             }
                             slider("Secondary Size", profile.dualSize, range:0.1...1.5)
@@ -133,19 +136,18 @@ struct BrushSettingsPanel: View {
                 DisclosureGroup("Dynamics Curves", isExpanded:$dynamicsOpen) {
                     dynamicsControls
                 }.id("brush-curves")
-                mediaSection
             }.padding(9)
         }.font(.system(size:10)).controlSize(.small)
         }
     }
 
     private var dynamicsControls: some View {
-        let control = Binding(get:{ workspace.brushProfile.control(target) }, set:{ workspace.brushProfile.setControl(target,$0) })
+        let control = Binding(get:{ workspace.activeBrushProfile.control(target) }, set:{ workspace.activeBrushProfile.setControl(target,$0) })
         return VStack(alignment:.leading,spacing:6) {
-            Picker("Parameter", selection:$target) {
+            menu("Parameter", selection:$target) {
                 ForEach(DynamicTarget.allCases) { Text($0.rawValue).tag($0) }
             }
-            Picker("Input", selection:control.input) {
+            menu("Input", selection:control.input) {
                 ForEach(BrushInput.allCases) { Text($0.rawValue).tag($0) }
             }
             if control.wrappedValue.input != .off {
@@ -159,14 +161,14 @@ struct BrushSettingsPanel: View {
     }
 
     @ViewBuilder private var mediaSection: some View {
-        let kind = workspace.brushProfile.engine
+        let kind = workspace.activeBrushProfile.engine
         switch kind {
         case .smudge, .watercolor, .impasto, .bristle, .hatching, .spray:
             Divider()
             DisclosureGroup(kind.rawValue,isExpanded:$mediaOpen) {
                 VStack(alignment:.leading,spacing:6) {
                     if kind == .smudge {
-                        Picker("Pickup", selection:profile.smudgeMode) { ForEach(SmudgeMode.allCases) { Text($0.rawValue).tag($0) } }
+                        menu("Pickup", selection:profile.smudgeMode) { ForEach(SmudgeMode.allCases) { Text($0.rawValue).tag($0) } }
                         Toggle("Sample Merged Layers", isOn:profile.sampleMerged).toggleStyle(.checkbox)
                         slider("Smudge Length", profile.smudgeLength)
                         slider("Foreground Color Rate", profile.colorRate)
@@ -193,31 +195,72 @@ struct BrushSettingsPanel: View {
     }
 
     private func water(_ key: WritableKeyPath<WaterMedia,Double>) -> Binding<Double> {
-        Binding(get:{ workspace.brushProfile.waterSettings[keyPath:key] },set:{
-            var settings = workspace.brushProfile.waterSettings
+        Binding(get:{ workspace.activeBrushProfile.waterSettings[keyPath:key] },set:{
+            var settings = workspace.activeBrushProfile.waterSettings
             settings[keyPath:key] = $0
-            workspace.brushProfile.waterMedia = settings
+            workspace.activeBrushProfile.waterMedia = settings
         })
     }
 
     private func impasto(_ key: WritableKeyPath<ImpastoMedia,Double>) -> Binding<Double> {
-        Binding(get:{ workspace.brushProfile.impastoSettings[keyPath:key] },set:{
-            var settings = workspace.brushProfile.impastoSettings
+        Binding(get:{ workspace.activeBrushProfile.impastoSettings[keyPath:key] },set:{
+            var settings = workspace.activeBrushProfile.impastoSettings
             settings[keyPath:key] = $0
-            workspace.brushProfile.impastoMedia = settings
+            workspace.activeBrushProfile.impastoMedia = settings
         })
     }
 
-    private func slider(_ label: String, _ binding: Binding<Double>, range: ClosedRange<Double> = 0...1,
-                        degree: Bool = false, caption: String? = nil, step: Double? = nil) -> some View {
-        HStack(spacing: 5) {
-            Text(label).lineLimit(1).frame(minWidth:79,maxWidth:110,alignment:.leading)
-            Slider(value:binding,in:range,step:step ?? (degree ? 1 : 0.01)).accessibilityLabel(label)
-            let value = Int((binding.wrappedValue * (degree ? 1 : 100)).rounded())
-            Text(caption ?? (degree ? "\(value)°" : "\(value)%"))
-                .monospacedDigit().frame(width:35,alignment:.trailing)
+    private func curveAction(_ parameter: DynamicTarget,_ scroll: ScrollViewProxy) -> () -> Void {
+        {
+            target = parameter
+            dynamicsOpen = true
+            DispatchQueue.main.async { scroll.scrollTo("brush-curves",anchor:.top) }
         }
     }
+
+    private func menu<Value: Hashable, Options: View>(_ label: String, selection: Binding<Value>,
+                                                     @ViewBuilder options: () -> Options) -> some View {
+        HStack(spacing:4) {
+            settingLabel(label)
+            Picker(label,selection:selection,content:options).labelsHidden().frame(maxWidth:.infinity)
+        }.frame(minHeight:19)
+    }
+
+    private func settingLabel(_ label: String) -> some View {
+        Text(label).lineLimit(1).truncationMode(.tail)
+            .frame(width:82,alignment:.leading).help(label)
+    }
+
+    private func slider(_ label: String, _ binding: Binding<Double>, range: ClosedRange<Double> = 0...1,
+                        degree: Bool = false, unit: String? = nil, step: Double? = nil,
+                        curve: (() -> Void)? = nil) -> some View {
+        let scale: Double = degree || unit != nil ? 1 : 100
+        let suffix = unit ?? (degree ? "°" : "%")
+        let number = Binding(get:{ binding.wrappedValue*scale },set:{ value in
+            if value.isFinite {
+                binding.wrappedValue = max(range.lowerBound,min(range.upperBound,value/scale))
+            }
+        })
+        return HStack(spacing:4) {
+            settingLabel(label)
+            Slider(value:binding,in:range,step:step ?? (degree ? 1 : 0.01)).accessibilityLabel(label)
+                .frame(minWidth:20)
+            HStack(spacing:2) {
+                TextField(label,value:number,format:.number.precision(.fractionLength(0...1)))
+                    .labelsHidden().multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
+                    .monospacedDigit().frame(width:35).help("\(label) (\(suffix))")
+                Text(suffix).foregroundStyle(.secondary).frame(width:11,alignment:.leading).accessibilityHidden(true)
+            }
+            if let curve {
+                Button(action:curve) { Image(systemName:"point.topleft.down.to.point.bottomright.curvepath") }
+                    .buttonStyle(.borderless).frame(width:16,height:18)
+                    .help("\(label) dynamics").accessibilityLabel("\(label) dynamics")
+            } else {
+                Color.clear.frame(width:16,height:18).accessibilityHidden(true)
+            }
+        }.frame(minHeight:20)
+    }
+
 }
 
 private struct CurveTrack: View {

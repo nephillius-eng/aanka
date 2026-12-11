@@ -5,7 +5,7 @@ enum StudioCommand: String, CaseIterable, Identifiable, Codable {
     case new, open, save, saveAs, importImage, importBrush, exportPNG, exportPSD, exportSVG
     case undo, redo, addLayer, addGroup, fit, actual, zoomIn, zoomOut, mirror
     case select, quickMask, transform, selectAll, deselect, inverseSelection, reselect
-    case brush, eraser, picker, hand, move, pen, nodes, text, swap, resetColor, temporaryHand, sizeDown, sizeUp
+    case brush, eraser, picker, hand, move, pen, nodes, text, fill, gradient, figure, swap, resetColor, temporaryHand, sizeDown, sizeUp
     var id: Self { self }
 
     var title: String {
@@ -43,6 +43,9 @@ enum StudioCommand: String, CaseIterable, Identifiable, Codable {
         case .pen: "Pen Tool"
         case .nodes: "Edit Nodes"
         case .text: "Text Tool"
+        case .fill: "Fill Tool"
+        case .gradient: "Gradient Tool"
+        case .figure: "Figure Tool"
         case .swap: "Swap Foreground and Background"
         case .resetColor: "Reset Colors"
         case .temporaryHand: "Temporary Hand"
@@ -96,6 +99,9 @@ enum StudioCommand: String, CaseIterable, Identifiable, Codable {
         case .pen: key = "p"; flags = []
         case .nodes: key = "a"; flags = []
         case .text: key = "t"; flags = []
+        case .fill: key = "f"; flags = []
+        case .gradient: key = "g"; flags = []
+        case .figure: key = "u"; flags = []
         case .swap: key = "x"; flags = []
         case .resetColor: key = "d"; flags = []
         case .temporaryHand: key = " "; flags = []

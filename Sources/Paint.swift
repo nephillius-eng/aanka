@@ -196,6 +196,7 @@ enum PaintTool: String, CaseIterable {
     case brush = "Brush", eraser = "Eraser", picker = "Eyedropper", hand = "Hand"
     case move = "Move", pen = "Pen", nodes = "Edit Nodes"
     case select = "Selection", transform = "Transform", text = "Text"
+    case fill = "Fill", gradient = "Gradient", figure = "Figure"
     var icon: String {
         switch self {
         case .brush: "paintbrush.pointed"
@@ -207,6 +208,9 @@ enum PaintTool: String, CaseIterable {
         case .nodes: "point.topleft.down.to.point.bottomright.curvepath"
         case .select: "selection.pin.in.out"
         case .text: "textformat"
+        case .fill: "drop.fill"
+        case .gradient: "circle.lefthalf.filled"
+        case .figure: "square.on.circle"
         case .transform: "arrow.up.left.and.arrow.down.right"
         }
     }
@@ -222,6 +226,9 @@ enum PaintTool: String, CaseIterable {
         case .nodes: "A"
         case .select: "R"
         case .text: "T"
+        case .fill: "F"
+        case .gradient: "G"
+        case .figure: "U"
         case .transform: "⌘T"
         }
     }

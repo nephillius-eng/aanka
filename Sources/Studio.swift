@@ -28,6 +28,7 @@ struct Studio: View {
     var floating: StudioPanel? = nil
     @State private var collapsed: Set<UUID> = []
     @State private var search = ""
+    @State private var brushFamily = BrushFamily.all
     @State private var closedBrushFolders: Set<String> = []
     @State private var navigatorImage: CGImage?
     @State private var renaming: PaintLayer?
@@ -61,8 +62,8 @@ struct Studio: View {
                         toolRail.zIndex(1)
                         divider
                         if docks.active(.leading) != nil || docks.active(.lowerLeft) != nil {
-                            leftDock.frame(width: docks.dimension(.leading, fallback: 228)).zIndex(1)
-                            resize(.leading, vertical: false, fallback: 228, limits: 175...325)
+                            leftDock.frame(width: max(195,docks.dimension(.leading, fallback: 228))).zIndex(1)
+                            resize(.leading, vertical: false, fallback: 228, limits: 195...325)
                         }
                         CanvasSurface(workspace: workspace)
                             .id(ObjectIdentifier(painting))
@@ -163,11 +164,11 @@ struct Studio: View {
             if workspace.tool == .brush || workspace.tool == .eraser {
                 valueSlider("Size", value: Binding(get: { workspace.activeDiameter }, set: { workspace.activeDiameter = $0 }),
                             range: 1...300, step: 1, display: "\(Int(workspace.activeDiameter)) px").frame(maxWidth: 170)
-                valueSlider("Opacity", value: $workspace.opacity, range: 0.01...1, step: 0.01,
-                            display: "\(Int((workspace.opacity * 100).rounded()))%").frame(maxWidth: 155)
-                valueSlider("Smoothing", value: $workspace.smoothing, range: 0...1, step: 0.01,
-                            display: "\(Int((workspace.smoothing * 100).rounded()))%").frame(maxWidth: 155)
-                Picker("Stabilizer", selection: $workspace.brushProfile.stabilizer) {
+                valueSlider("Opacity", value: $workspace.activeOpacity, range: 0.01...1, step: 0.01,
+                            display: "\(Int((workspace.activeOpacity * 100).rounded()))%").frame(maxWidth: 155)
+                valueSlider("Smoothing", value: $workspace.activeSmoothing, range: 0...1, step: 0.01,
+                            display: "\(Int((workspace.activeSmoothing * 100).rounded()))%").frame(maxWidth: 155)
+                Picker("Stabilizer", selection: $workspace.activeBrushProfile.stabilizer) {
                     ForEach(StabilizerKind.allCases) { Text($0.rawValue).tag($0) }
                 }.labelsHidden().fixedSize().help("Position stabilization")
                 icon("slider.horizontal.3", "Brush Settings") { docks.reveal(.brushSettings) }
@@ -177,6 +178,30 @@ struct Studio: View {
                 if workspace.quickMask {
                     Button("Exit Quick Mask") { workspace.canvas?.toggleQuickMask() }
                 } else if painting.paintingMask { Text("Layer Mask").foregroundStyle(accent) }
+            } else if workspace.tool == .fill {
+                valueSlider("Tolerance",value:$workspace.fillTolerance,range:0...1,step:0.01,
+                            display:"\(Int(workspace.fillTolerance*100))%").frame(maxWidth:165)
+                Toggle("All Visible Layers",isOn:$workspace.fillMerged).toggleStyle(.checkbox).fixedSize()
+                Toggle("Adjacent Only",isOn:$workspace.fillContiguous).toggleStyle(.checkbox).fixedSize()
+                rasterPaintOpacity
+            } else if workspace.tool == .gradient {
+                Picker("Gradient",selection:$workspace.gradientKind) {
+                    ForEach(GradientKind.allCases) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().fixedSize()
+                Toggle("To Transparent",isOn:$workspace.gradientTransparent).toggleStyle(.checkbox).fixedSize()
+                rasterPaintOpacity
+            } else if workspace.tool == .figure {
+                Picker("Figure",selection:$workspace.figureKind) {
+                    ForEach(FigureKind.allCases) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().fixedSize()
+                if workspace.figureKind != .line {
+                    Toggle("Filled",isOn:$workspace.figureFilled).toggleStyle(.checkbox).fixedSize()
+                }
+                if workspace.figureKind == .line || !workspace.figureFilled {
+                    valueSlider("Weight",value:$workspace.figureWeight,range:1...100,step:1,
+                                display:"\(Int(workspace.figureWeight)) px").frame(maxWidth:155)
+                }
+                rasterPaintOpacity
             } else if workspace.tool == .picker {
                 Picker("Sample",selection:$workspace.pickFromLayer) {
                     Text("All Visible Layers").tag(false)
@@ -418,20 +443,28 @@ struct Studio: View {
         }
     }
 
+    private var rasterPaintOpacity: some View {
+        valueSlider("Opacity",value:$workspace.paintToolOpacity,range:0.01...1,step:0.01,
+                    display:"\(Int(workspace.paintToolOpacity*100))%").frame(maxWidth:150)
+    }
+
     private var toolRail: some View {
-        VStack(spacing: 3) {
-            ForEach(PaintTool.allCases, id: \.self) { tool in
-                Button {
-                    workspace.canvas?.changeTool(tool)
-                    focusCanvas()
-                } label: {
-                    Image(systemName: tool.icon)
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(width: 31, height: 30)
-                        .background(workspace.tool == tool ? accent.opacity(0.15) : .clear,
-                                    in: Rectangle())
-                        .foregroundStyle(workspace.tool == tool ? accent : secondaryInk)
-                }.buttonStyle(.plain).help("\(tool.rawValue) (\(tool.shortcut))").accessibilityLabel(tool.rawValue)
+        VStack(spacing: 2) {
+            let groups: [[PaintTool]] = [[.brush,.eraser,.picker],[.fill,.gradient,.figure,.pen,.nodes,.text],
+                                         [.select,.move,.transform,.hand]]
+            ForEach(groups.indices,id:\.self) { index in
+                if index > 0 { Rectangle().fill(line).frame(width:25,height:1).padding(.vertical,3) }
+                ForEach(groups[index],id:\.self) { tool in
+                    Button {
+                        workspace.canvas?.changeTool(tool)
+                        focusCanvas()
+                    } label: {
+                        Image(systemName:tool.icon).font(.system(size:14,weight:.medium))
+                            .frame(width:29,height:25)
+                            .background(workspace.tool == tool ? accent.opacity(0.17) : .clear)
+                            .foregroundStyle(workspace.tool == tool ? accent : secondaryInk)
+                    }.buttonStyle(.plain).help("\(tool.rawValue) (\(tool.shortcut))").accessibilityLabel(tool.rawValue)
+                }
             }
             Rectangle().fill(line).frame(width: 28, height: 1).padding(.vertical, 4)
             Button {
@@ -560,31 +593,38 @@ struct Studio: View {
     }
 
     private var brushPanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        let tips = BrushTip.allCases.filter { brushFamily.contains($0) &&
+            (search.isEmpty || $0.rawValue.localizedCaseInsensitiveContains(search)) }
+        let engines = StrokeEngine.allCases.filter { brushFamily.contains($0) &&
+            (search.isEmpty || $0.rawValue.localizedCaseInsensitiveContains(search)) }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing:5) {
                 TextField("Search presets", text: $search).textFieldStyle(.roundedBorder).font(.system(size: 11))
                 icon("square.and.arrow.down", "Import Photoshop Brushes") { actions.importBrushes() }
                 icon("slider.horizontal.3", "Brush Settings") { docks.reveal(.brushSettings) }
             }.padding(.horizontal, 7).padding(.top, 5)
+            Picker("Brush family",selection:$brushFamily) {
+                ForEach(BrushFamily.allCases) { Text($0.rawValue).tag($0) }
+            }.labelsHidden().controlSize(.small).padding(.horizontal,7)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    if search.isEmpty || BrushTip.allCases.contains(where: { $0.rawValue.localizedCaseInsensitiveContains(search) }) {
+                    if !tips.isEmpty {
                         Text("AANKA DEFAULTS").font(.system(size: 9, weight: .semibold)).foregroundStyle(secondaryInk).padding(.top, 6)
                     }
-                    ForEach(BrushTip.allCases.filter { search.isEmpty || $0.rawValue.localizedCaseInsensitiveContains(search) }, id: \.self) { tip in
-                        presetRow(tip.rawValue, sample: workspace.sample(for:tip), active: workspace.imported == nil && workspace.enginePreset == nil && workspace.tip == tip) {
+                    ForEach(tips, id: \.self) { tip in
+                        presetRow(tip.rawValue, sample: workspace.sample(for:tip), active: workspace.tool != .eraser && workspace.imported == nil && workspace.enginePreset == nil && workspace.tip == tip) {
                             workspace.choose(tip); focusCanvas()
                         }
                     }
-                    if search.isEmpty || StrokeEngine.allCases.contains(where: { $0.rawValue.localizedCaseInsensitiveContains(search) }) {
+                    if !engines.isEmpty {
                         Text("BRUSH ENGINES").font(.system(size: 9,weight:.semibold)).foregroundStyle(secondaryInk).padding(.top,8)
                     }
-                    ForEach(StrokeEngine.allCases.filter { search.isEmpty || $0.rawValue.localizedCaseInsensitiveContains(search) }) { engine in
-                        presetRow(engine.rawValue, sample:workspace.sample(for:engine), active:workspace.enginePreset == engine) {
+                    ForEach(engines) { engine in
+                        presetRow(engine.rawValue, sample:workspace.sample(for:engine), active:engine == .eraser ? workspace.tool == .eraser : workspace.tool != .eraser && workspace.enginePreset == engine) {
                             workspace.choose(engine); focusCanvas()
                         }
                     }
-                    ForEach(Set(workspace.brushes.map(\.pack)).sorted(), id: \.self) { pack in
+                    ForEach(brushFamily == .all || brushFamily == .imported ? Set(workspace.brushes.map(\.pack)).sorted() : [], id: \.self) { pack in
                         let brushes = workspace.brushes.filter { $0.pack == pack && (search.isEmpty ||
                             $0.name.localizedCaseInsensitiveContains(search) || pack.localizedCaseInsensitiveContains(search)) }
                         if !brushes.isEmpty {
@@ -597,7 +637,7 @@ struct Studio: View {
                             }.buttonStyle(.plain).foregroundStyle(secondaryInk).padding(.top,6)
                         }
                         ForEach(closedBrushFolders.contains(pack) && search.isEmpty ? [] : brushes) { brush in
-                            presetRow(brush.name, sample:workspace.sample(for:brush), active: workspace.imported?.id == brush.id) {
+                            presetRow(brush.name, sample:workspace.sample(for:brush), active: workspace.tool != .eraser && workspace.imported?.id == brush.id) {
                                 workspace.choose(brush); focusCanvas()
                             }.contextMenu {
                                 Button("Edit Preset…") { actions.editBrush(brush) }
@@ -608,6 +648,10 @@ struct Studio: View {
                 }.padding(.horizontal, 7)
             }
         }.frame(maxHeight: .infinity)
+            .onChange(of:workspace.tool) { tool in
+                if tool == .eraser { brushFamily = .erase }
+                else if tool == .brush && brushFamily == .erase { brushFamily = .all }
+            }
     }
 
     private func presetRow(_ title: String, sample: BrushSampleRequest, active: Bool,
@@ -615,11 +659,11 @@ struct Studio: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 BrushSampleView(sample:sample)
-                    .frame(width:81,height:28)
+                    .frame(width:78,height:24)
                     .background(Color.black.opacity(0.16))
                     .overlay(alignment:.bottom) { Rectangle().fill(line).frame(height:1) }
-                Text(title).font(.system(size:11,weight:active ? .semibold : .regular)).lineLimit(1)
-                Spacer(minLength:1)
+                Text(title).font(.system(size:10,weight:active ? .semibold : .regular)).lineLimit(1)
+                    .frame(maxWidth:.infinity,alignment:.leading)
             }
             .padding(.trailing,2)
             .frame(maxWidth:.infinity,alignment:.leading)

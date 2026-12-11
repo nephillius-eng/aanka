@@ -42,6 +42,28 @@ enum StrokeEngine: String, CaseIterable, Codable, Identifiable {
     var buildsPaint: Bool { self == .smudge || self == .airbrush || self == .watercolor || self == .impasto || self == .spray }
 }
 
+enum BrushFamily: String, CaseIterable, Identifiable {
+    case all = "All Brushes", ink = "Pen & Pencil", paint = "Paint", blend = "Blend"
+    case effects = "Effects", erase = "Erasers", imported = "Imported"
+    var id: Self { self }
+
+    func contains(_ engine: StrokeEngine) -> Bool {
+        switch self {
+        case .all: true
+        case .ink: [.pixel,.pencil,.sketch].contains(engine)
+        case .paint: [.bristle,.watercolor,.impasto].contains(engine)
+        case .blend: engine == .smudge
+        case .effects: [.airbrush,.spray,.hatching].contains(engine)
+        case .erase: engine == .eraser
+        case .imported: false
+        }
+    }
+
+    func contains(_ tip: BrushTip) -> Bool {
+        self == .all || (self == .ink && tip != .wash) || (self == .paint && tip == .wash)
+    }
+}
+
 enum StabilizerKind: String, CaseIterable, Codable, Identifiable {
     case none = "Off", string = "Pulled String", average = "Moving Average", exponential = "Exponential", inertia = "Inertia"
     var id: Self { self }
