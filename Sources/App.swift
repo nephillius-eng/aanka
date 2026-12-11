@@ -126,6 +126,7 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item("Export Current Page…", #selector(exportCurrentPage), in: file)
         item("Import Image as Layer…", #selector(importImage), command: .importImage, in: file)
         item("Import Brushes…", #selector(importBrushes), command: .importBrush, in: file)
+        item("Import Installed Clip Studio Brushes…", #selector(importInstalledClipStudioBrushes), in:file)
         file.addItem(.separator())
         item("Save", #selector(saveDrawing), command: .save, in: file)
         item("Save As…", #selector(saveAs), command: .saveAs, in: file)
@@ -661,6 +662,27 @@ final class AankaDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 docks.reveal(.brushes)
             }
             if imported.isEmpty && !messages.isEmpty { report("No Brushes Imported",details:warningText(messages)) }
+        } catch { present(error) }
+    }
+
+    @objc private func importInstalledClipStudioBrushes() {
+        guard let installation = InstalledClipStudio.local else {
+            report("Clip Studio Brush Library Unavailable",details:"Aanka could not find the installed Clip Studio Paint brush database.")
+            return
+        }
+        do {
+            let result = try installation.readBrushes()
+            let incoming = BrushLibrary.newInstalledBrushes(result.brushes,existing:workspace.brushes)
+            if !incoming.isEmpty {
+                let library = workspace.brushes + incoming
+                try BrushLibrary.save(library)
+                workspace.brushes = library
+                workspace.choose(incoming[0])
+                docks.reveal(.brushes)
+            }
+            let summary = "Added \(incoming.count) brushes. \(result.brushes.count-incoming.count) were already in Aanka."
+            let warnings = result.warnings.isEmpty ? "" : "\n\n" + warningText(result.warnings)
+            report("Clip Studio Brush Import",details:summary + warnings)
         } catch { present(error) }
     }
 

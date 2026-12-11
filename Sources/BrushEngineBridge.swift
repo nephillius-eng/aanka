@@ -37,3 +37,10 @@ extension DabFootprint {
         }
     }
 }
+
+func mixBrushPigment(_ first: SIMD4<Float>,_ second: SIMD4<Float>,_ amount: Float) -> SIMD4<Float> {
+    let a = AankaRGBA(r:first.x,g:first.y,b:first.z,a:first.w)
+    let b = AankaRGBA(r:second.x,g:second.y,b:second.z,a:second.w)
+    let mixed = aanka_mix_pigment(a,b,amount)
+    return SIMD4(mixed.r,mixed.g,mixed.b,mixed.a)
+}

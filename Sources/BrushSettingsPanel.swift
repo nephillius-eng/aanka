@@ -217,9 +217,15 @@ struct BrushSettingsPanel: View {
 
     private func loadGrain() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png,.jpeg,.tiff]
+        panel.allowedContentTypes = [.png,.jpeg,.tiff,UTType(filenameExtension:"layer",conformingTo:.data) ?? .data]
+        panel.directoryURL = InstalledClipStudio.local?.catalog
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { workspace.activeBrushProfile.grainImage = try GrainImage.load(url) }
+        do {
+            let image = try url.pathExtension.lowercased() == "layer" ?
+                CSPMaterial.decode(Data(contentsOf:url,options:.mappedIfSafe),asGrain:true) : GrainImage.load(url)
+            workspace.activeBrushProfile.grainImage = image
+            if workspace.activeBrushProfile.grainStrength == 0 { workspace.activeBrushProfile.grainStrength = 0.5 }
+        }
         catch { textureError = true }
     }
 

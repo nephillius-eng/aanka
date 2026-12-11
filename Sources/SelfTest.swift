@@ -246,6 +246,14 @@ func runStudioChecks(fixtures: URL? = nil) throws {
             if url.pathExtension.lowercased() == "abr" {
                 let pack = try ABRReader.load(url)
                 try check(!pack.brushes.isEmpty, "Real ABR fixture should contain paintable brushes")
+                if url.lastPathComponent == "Krita-legacy-test.abr" {
+                    guard let leaf = pack.brushes.first(where:{ $0.name == "29" }),let profile = leaf.design else {
+                        throw TestFailure(description:"Krita leaf preset is missing")
+                    }
+                    try check(profile.control(.size).minimum == 0.24 && profile.scatterFollowsStroke == true &&
+                              profile.control(.scatterY).maximum == 0.9 && profile.scatter == 0,
+                              "Krita leaf preset preserves the size floor and perpendicular scatter")
+                }
                 if let brush = pack.brushes.first {
                     let target = PaintLayer("ABR Stamp")
                     painting.reset(width: 64, height: 64, layers: [target], url: nil, clean: true, depth: 16)
@@ -1546,4 +1554,42 @@ func runFillAndRecoveryChecks() throws {
     try check(!FileManager.default.fileExists(atPath:candidate.url.path),
               "Adopting a recovered book removes the previous checkpoint")
     scanner.finish()
+}
+
+
+func runPigmentAndOpacityChecks() throws {
+    let painting = Painting()
+    let layer = PaintLayer("Pressure and pigment")
+    painting.reset(width:96,height:64,layers:[layer],url:nil,clean:true,depth:16)
+    let center = CGPoint(x:48.5,y:32.5)
+    let address = tileAddress(48,32)
+    var ink = BrushProfile.standard(.pixel)
+    ink.buildUp = true
+    ink.basicPressure = false
+    let settings = BrushSettings(tip:.ink,pigment:Pigment(0x202020),diameter:24,opacity:0.30,
+                                 smoothing:0,erasing:false,profile:ink)
+    let stroke = BrushStroke(painting:painting,layer:layer,settings:settings,start:PenSample(point:CGPoint(x:14.5,y:32.5),pressure:1))
+    stroke.advance(to:PenSample(point:CGPoint(x:84.5,y:32.5),pressure:1),final:true)
+    stroke.finish()
+    let accumulated = layer.tiles[address.key]?.channel(address.index+3) ?? 0
+    guard (19_300...19_710).contains(Int(accumulated)) else {
+        throw TestFailure(description:"Overlapping dabs should respect 30% stroke opacity (alpha \(accumulated))")
+    }
+
+    painting.undo()
+    painting.paintFigure(.rectangle,from:CGPoint(x:2,y:2),to:CGPoint(x:94,y:62),
+                         weight:1,filled:true,color:Pigment(0xFFFF00),opacity:1)
+    var mixer = BrushProfile.standard(.smudge)
+    mixer.colorRate = 0.5
+    mixer.sampleMerged = false
+    mixer.smudgeMode = .dull
+    let blue = BrushSettings(tip:.ink,pigment:Pigment(0x0000FF),diameter:30,opacity:1,
+                             smoothing:0,erasing:false,profile:mixer)
+    let dab = BrushStroke(painting:painting,layer:layer,settings:blue,start:PenSample(point:center,pressure:1))
+    dab.finish()
+    guard let tile = layer.tiles[address.key],
+          tile.channel(address.index+1) > tile.channel(address.index),
+          tile.channel(address.index+1) > tile.channel(address.index+2) else {
+        throw TestFailure(description:"A loaded blue smudge dab mixes a yellow swatch toward green")
+    }
 }

@@ -3,7 +3,7 @@ import ImageIO
 import SQLite3
 
 enum SUTReader {
-    static func load(_ url: URL) throws -> (brushes: [ImportedBrush], warnings: [String]) {
+    static func load(_ url: URL, installed: InstalledClipStudio? = nil, downloaded: Bool = false) throws -> (brushes: [ImportedBrush], warnings: [String]) {
         let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
         guard size > 0, size <= 128*1024*1024 else { throw DrawingFileError.tooLarge }
         var database: OpaquePointer?
@@ -12,20 +12,31 @@ enum SUTReader {
               let database else { throw BinaryError.corrupt }
         sqlite3_limit(database,SQLITE_LIMIT_LENGTH,32*1024*1024)
         sqlite3_exec(database,"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON",nil,nil,nil)
-        let nodes = try rows(database,"SELECT NodeName,NodeVariantID FROM Node WHERE NodeVariantID > 0 LIMIT 129")
-        guard (1...128).contains(nodes.count) else { throw BinaryError.unsupported("No supported brush entries were found in this SUT.") }
-        let pack = url.deletingPathExtension().lastPathComponent
+        let nodeTable = downloaded ? "ToolVariantNode" : "Node"
+        let variantTable = downloaded ? "ToolVariant" : "Variant"
+        let sql = installed == nil ? "SELECT NodeName,NodeVariantID FROM Node WHERE NodeVariantID > 0 LIMIT 129" :
+            """
+            SELECT NodeName,NodeVariantID,hex(NodeUuid) AS StableID,NodeOutputOp
+            FROM \(nodeTable) WHERE NodeVariantID > 0 AND NodeOutputOp IN (10,11,12)
+            AND COALESCE(NodeHidden,0) = 0 ORDER BY _PW_ID LIMIT 1025
+            """
+        let nodes = try rows(database,sql)
+        let maximum = installed == nil ? 128 : 1024
+        guard (1...maximum).contains(nodes.count) else { throw BinaryError.unsupported("No supported brush entries were found.") }
+        let pack = installed == nil ? url.deletingPathExtension().lastPathComponent : "Clip Studio Paint"
         var brushes: [ImportedBrush] = []
         var warnings: [String] = []
         for node in nodes {
             let name = String((node["NodeName"]?.text ?? pack).prefix(256))
             guard let variant = node["NodeVariantID"]?.integer,
-                  let settings = try rows(database,"SELECT * FROM Variant WHERE VariantID = ? LIMIT 1",parameter:.integer(variant)).first else {
+                  let settings = try rows(database,"SELECT * FROM \(variantTable) WHERE VariantID = ? LIMIT 1",parameter:.integer(variant)).first else {
                 warnings.append("\(name): brush settings are missing.")
                 continue
             }
             do {
-                let result = try brush(settings,name:name,pack:pack,database:database)
+                var result = try brush(settings,name:name,pack:pack,database:database,installed:installed,
+                                       eraser:node["NodeOutputOp"]?.integer == 12)
+                result.0.sourceKey = node["StableID"]?.text.flatMap { $0.isEmpty ? nil : "clip-studio/" + $0 }
                 brushes.append(result.0)
                 warnings += result.1.map { "\(name): " + $0 }
             } catch {
@@ -86,13 +97,14 @@ enum SUTReader {
         return result
     }
 
-    private static func brush(_ columns: [String:Value],name: String,pack: String,database: OpaquePointer) throws -> (ImportedBrush,[String]) {
+    private static func brush(_ columns: [String:Value],name: String,pack: String,database: OpaquePointer,
+                              installed: InstalledClipStudio?,eraser: Bool) throws -> (ImportedBrush,[String]) {
         func number(_ names: String...,fallback: Double) -> Double {
             names.compactMap { columns[$0]?.number }.first ?? fallback
         }
         func flag(_ key: String) -> Bool { columns[key]?.number == 1 }
         var warnings: [String] = []
-        var design = BrushProfile()
+        var design = eraser ? BrushProfile.standard(.eraser) : BrushProfile()
         let size = min(300,max(1,number("BrushSize",fallback:20)))
         let opacity = max(0.01,brushUnit(number("PaintOpacity","Opacity",fallback:100)/100))
         let interval = number("BrushInterval",fallback:16)
@@ -106,6 +118,7 @@ enum SUTReader {
         }
         let smoothing = brushUnit(number("BrushCorrect","Stabilization",fallback:24)/100)
         design.quickSettings = BrushQuickSettings(diameter:size,opacity:opacity,smoothing:smoothing)
+        design.edge = number("AntiAlias",fallback:2) == 0 ? .crisp : number("AntiAlias",fallback:2) >= 3 ? .smooth : .standard
         if flag("BrushAdjustVelocity") { design.stabilizerSpeed = .responsive }
         if flag("BrushUseRevision") { design.postCorrection = brushUnit(number("BrushRevision",fallback:0)/20) }
         design.roundness = max(0.08,brushUnit(number("BrushThickness",fallback:100)/100))
@@ -127,7 +140,10 @@ enum SUTReader {
         for (key,target) in effectors {
             guard let blob = columns[key]?.data else { continue }
             do {
-                if let control = try effector(blob) { design.setControl(target,control) }
+                if let (control, multiple) = try effector(blob) {
+                    design.setControl(target,control)
+                    if multiple { warnings.append("The \(target.rawValue.lowercased()) curve uses its primary input.") }
+                }
             } catch {
                 warnings.append("The \(target.rawValue.lowercased()) dynamics use an unsupported controller.")
             }
@@ -139,20 +155,30 @@ enum SUTReader {
 
         let tipReferences = try columns["BrushPatternImageArray"]?.data.map(references) ?? []
         var tip: GrainImage?
+        var extraTips: [GrainImage] = []
         if flag("BrushUsePatternImage") || (columns["BrushUsePatternImage"] == nil && !tipReferences.isEmpty) {
-            if let first = tipReferences.first {
-                tip = try material(database,path:first,role:"Brush tip",warnings:&warnings)
+            if !tipReferences.isEmpty {
+                for reference in tipReferences {
+                    guard let decoded = try material(database,path:reference,role:"Brush tip",warnings:&warnings,installed:installed) else { continue }
+                    if tip == nil { tip = decoded } else { extraTips.append(decoded) }
+                }
+                if extraTips.count + 1 < tipReferences.count { warnings.append("Some tip materials were unavailable.") }
             } else if columns["BrushPatternImageArray"] == nil {
-                tip = try material(database,path:nil,role:"Brush tip",warnings:&warnings)
+                tip = try material(database,path:nil,role:"Brush tip",warnings:&warnings,installed:installed)
             }
             guard tip != nil else {
                 throw BinaryError.unsupported("The embedded tip could not be read. This brush was skipped.")
             }
-            if tipReferences.count > 1 { warnings.append("Only the first brush tip was imported.") }
+            if tipReferences.count > 1 {
+                if number("BrushPatternOrderType2","BrushPatternOrderType",fallback:0) != 0 {
+                    warnings.append("Additional tips use Aanka’s sequential order.")
+                }
+            }
         }
         if let blob = columns["TextureImage"]?.data, let path = try references(blob).first {
             do {
-                design.grainImage = try material(database,path:path,role:"Grain",warnings:&warnings,asGrain:true)
+                design.grainImage = try material(database,path:path,role:"Grain",warnings:&warnings,asGrain:true,installed:installed)
+                if design.grainImage == nil { warnings.append("The referenced grain is unavailable.") }
                 design.grainInverted = flag("TextureReverseDensity")
                 design.grainStrength = brushUnit(number("TextureDensity",fallback:45)/100)
                 design.grainScale = min(5,max(0.2,number("TextureScale2","TextureScale",fallback:100)/100))
@@ -174,7 +200,7 @@ enum SUTReader {
             design.dualSpacing = min(4,max(0.1,(secondary/100)/spacing))
             if flag("DualUsePatternImage"), let blob = columns["DualPatternImageArray"]?.data,
                let path = try? references(blob).first,
-               let mask = try? material(database,path:path,role:"Secondary tip",warnings:&warnings) {
+               let mask = try? material(database,path:path,role:"Secondary tip",warnings:&warnings,installed:installed) {
                 design.dualBitmap = DualBitmap(ImportedBrush(name:name,pack:pack,diameter:size,spacing:spacing,angle:0,
                     width:mask.width,height:mask.height,samples:mask.pixels.map { UInt16(255-$0)*257 }))
                 design.dual = .sampled
@@ -187,7 +213,7 @@ enum SUTReader {
         if autoInterval != 0 { warnings.append("Clip Studio’s automatic gap has been mapped to an Aanka spacing value.") }
         let samples = tip?.pixels.map { UInt16(255-$0)*257 } ?? [UInt16.max]
         return (ImportedBrush(name:name,pack:pack,diameter:size,spacing:spacing,angle:0,
-            design:design,presetOpacity:opacity,usesProceduralTip:tip == nil,width:tip?.width ?? 1,height:tip?.height ?? 1,
+            alternateTips:extraTips.isEmpty ? nil : extraTips,design:design,presetOpacity:opacity,usesProceduralTip:tip == nil,width:tip?.width ?? 1,height:tip?.height ?? 1,
             samples:samples),warnings)
     }
 
@@ -207,19 +233,26 @@ enum SUTReader {
         }
     }
 
-    private static func effector(_ blob: Data) throws -> DynamicControl? {
+    private static func effector(_ blob: Data) throws -> (DynamicControl,Bool)? {
         var reader = BinaryReader(data:blob)
-        guard try reader.u32() == 44, blob.count >= 44 else { throw BinaryError.corrupt }
+        let header = try reader.u32()
+        guard [44,48].contains(header),blob.count >= header else { throw BinaryError.corrupt }
         try reader.skip(4)
         let mode = try reader.u32()
         let inputs: [(Int,BrushInput)] = [(16,.pressure),(32,.tilt),(64,.velocity),(128,.random)]
         guard mode != 0 else { return nil }
-        guard let index = inputs.firstIndex(where:{ $0.0 == mode }) else { throw BinaryError.corrupt }
+        let indices = inputs.indices.filter { mode & inputs[$0].0 != 0 }
+        guard let index = indices.first else { throw BinaryError.corrupt }
         let minima = try (0..<4).map { _ in try reader.i32() }
         try reader.skip(4)
         let pressureOffset = try reader.u32(), speedOffset = try reader.u32()
         var control = DynamicControl(input:inputs[index].1,minimum:brushUnit(Double(minima[index])/100))
-        let offset = index == 0 ? (blob.count > 44 ? 44 : pressureOffset) : index == 2 ? speedOffset : 0
+        let offset: Int
+        if header == 48 {
+            offset = blob.count > header && index == 0 ? header : 0
+        } else {
+            offset = index == 0 ? (blob.count > header ? header : pressureOffset) : index == 2 ? speedOffset : 0
+        }
         if offset > 0 {
             var curve = BinaryReader(data:blob)
             try curve.skip(offset)
@@ -239,10 +272,11 @@ enum SUTReader {
             guard points.count <= 16 else { throw BinaryError.corrupt }
             control.curve.customPoints = points
         }
-        return control
+        return (control,indices.count > 1)
     }
 
-    private static func material(_ db: OpaquePointer,path: String?,role: String,warnings: inout [String],asGrain: Bool = false) throws -> GrainImage? {
+    private static func material(_ db: OpaquePointer,path: String?,role: String,warnings: inout [String],asGrain: Bool = false,installed: InstalledClipStudio?) throws -> GrainImage? {
+        if let installed { return path.flatMap { installed.material($0,asGrain:asGrain) } }
         let query = path == nil ? "SELECT FileData FROM MaterialFile LIMIT 1"
             : "SELECT FileData FROM MaterialFile WHERE OriginalPath = ? LIMIT 1"
         guard let bytes = try rows(db,query,parameter:path.map(Value.textValue)).first?["FileData"]?.data else { return nil }

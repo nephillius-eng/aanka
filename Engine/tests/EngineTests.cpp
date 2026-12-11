@@ -122,6 +122,20 @@ void transforms() {
     check(!aanka_transform_create(source, crossing, 4), "Crossed projective corners are rejected");
 }
 
+void pigment_mixing() {
+    const AankaRGBA yellow{1, 1, 0, 1}, blue{0, 0, 1, 1};
+    const auto green = aanka_mix_pigment(yellow, blue, 0.5f);
+    check(green.g > 0.4f && green.g > green.r && green.g > green.b && green.a == 1,
+          "Blue and yellow paint mix to green");
+    const auto diluted = aanka_mix_pigment({}, yellow, 0.25f);
+    check(diluted.a == 0.25f && diluted.g == diluted.a && diluted.b == 0,
+          "Transparent pickup changes coverage without darkening pigment");
+    const AankaRGBA teal{0.16f, 0.32f, 0.38f, 0.4f};
+    const auto unchanged = aanka_mix_pigment(teal,teal,0.7f);
+    check(std::abs(unchanged.r-teal.r) < 0.0001f && std::abs(unchanged.g-teal.g) < 0.0001f &&
+          std::abs(unchanged.b-teal.b) < 0.0001f, "Mixing identical pigment preserves color");
+}
+
 void brush_dabs() {
     const AankaDab dab{{1, 1}, 1, 1, 0, 1, 1, AANKA_DAB_CRISP, AANKA_DAB_ROUND,
                       {1, 0, 0, 1, 0, 0}};
@@ -165,5 +179,6 @@ int main() {
     stabilization();
     raster_tools();
     brush_dabs();
+    pigment_mixing();
     transforms();
 }

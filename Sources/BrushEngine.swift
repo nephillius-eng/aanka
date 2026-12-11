@@ -705,7 +705,7 @@ struct ColorSmudgeEngine: BrushEngine {
     let kind = StrokeEngine.smudge
     func coverage(_ p: CGPoint, dab: DabFootprint) -> Double { dab.stampCoverage(p) }
 
-    static func pickup(at center: CGPoint, radius: Double, sample: (CGPoint) -> SIMD4<Float>) -> SIMD4<Float> {
+    static func pickup(at center: CGPoint, radius: Double, pigment: Bool = false, sample: (CGPoint) -> SIMD4<Float>) -> SIMD4<Float> {
         let weights: [Double] = [1, 0.7, 0.32]
         var value = sample(center)
         var weight = Float(1)
@@ -715,11 +715,14 @@ struct ColorSmudgeEngine: BrushEngine {
             for spoke in 0..<8 {
                 let theta = Double(spoke) * .pi/4
                 let p = CGPoint(x:center.x+cos(theta)*distance,y:center.y+sin(theta)*distance)
-                value += sample(p)*factor
+                let next = sample(p)
                 weight += factor
+                if pigment { value = mixBrushPigment(value,next,factor/weight) }
+                else { value += next*factor }
+
             }
         }
-        return value/weight
+        return pigment ? value : value/weight
     }
 }
 

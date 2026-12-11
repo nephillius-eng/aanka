@@ -21,14 +21,14 @@ extension Painting {
     }
 
     func thumbnail(_ layer: PaintLayer, mask isMask: Bool) -> CGImage? {
-        let w = 96, h = 128
+        let w = 80, h = 72
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
             bytesPerRow: w * 4, space: paintSpace, bitmapInfo: rasterInfo.rawValue) else { return nil }
-        for y in 0..<8 {
-            for x in 0..<6 {
-                let level = (x + y).isMultiple(of: 2) ? 0.28 : 0.36
-                ctx.setFillColor(CGColor(gray: level, alpha: 1))
-                ctx.fill(CGRect(x: x * 16, y: y * 16, width: 16, height: 16))
+        for y in stride(from:0,to:h,by:12) {
+            for x in stride(from:0,to:w,by:12) {
+                let level = ((x+y)/12).isMultiple(of:2) ? 0.28 : 0.36
+                ctx.setFillColor(CGColor(gray:level,alpha:1))
+                ctx.fill(CGRect(x:x,y:y,width:12,height:12))
             }
         }
         ctx.translateBy(x: 0, y: Double(h))
@@ -56,6 +56,39 @@ extension Painting {
                 return
             }
             let position = absoluteOffset(layer)
+            if let fill = layer.fill, layer.kind == .fill {
+                let area = CGRect(origin:position,size:CGSize(width:width,height:height))
+                let colors = fill.gradient(in:area,space:paintSpace)
+                let foreground = CGColor(red:CGFloat(colors.foreground.r),green:CGFloat(colors.foreground.g),
+                                         blue:CGFloat(colors.foreground.b),alpha:CGFloat(colors.foreground.a))
+                let background = fill.transparent ? foreground.copy(alpha:0) ?? CGColor(gray:0,alpha:0) :
+                    CGColor(red:CGFloat(colors.background.r),green:CGFloat(colors.background.g),
+                            blue:CGFloat(colors.background.b),alpha:CGFloat(colors.background.a))
+                ctx.saveGState()
+                ctx.clip(to:area)
+                if fill.kind == .solid {
+                    ctx.setFillColor(foreground)
+                    ctx.fill(area)
+                } else if let gradient = CGGradient(colorsSpace:paintSpace,colors:[foreground,background] as CFArray,
+                                                   locations:[0,1]) {
+                    let start = CGPoint(x:colors.start.x,y:colors.start.y), end = CGPoint(x:colors.end.x,y:colors.end.y)
+                    if colors.radial {
+                        ctx.drawRadialGradient(gradient,startCenter:start,startRadius:0,endCenter:start,
+                            endRadius:hypot(end.x-start.x,end.y-start.y),options:[.drawsAfterEndLocation])
+                    } else {
+                        ctx.drawLinearGradient(gradient,start:start,end:end,options:[.drawsAfterEndLocation,.drawsBeforeStartLocation])
+                    }
+                }
+                ctx.restoreGState()
+                return
+            }
+            if let lettering = layer.letteringLayout {
+                ctx.saveGState()
+                ctx.translateBy(x:position.x,y:position.y)
+                lettering.draw(in:ctx)
+                ctx.restoreGState()
+                return
+            }
             if layer.kind == .vector {
                 ctx.saveGState()
                 ctx.translateBy(x: position.x, y: position.y)

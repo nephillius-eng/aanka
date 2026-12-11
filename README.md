@@ -4,9 +4,9 @@ A native Apple Silicon illustration workspace. The app can launch on macOS 13 or
 
 ## Build and test
 
-With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.8.0.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
+With the Xcode command-line tools installed, run `./build.sh` to create an ad hoc signed `Aanka 0.8.1.app` in the adjacent `outputs` directory. Pass an absolute app path as the first argument to build elsewhere. The first complete build fetches checksum-pinned Apple Silicon CPython, PhotoshopAPI 0.9.1, and NumPy wheels. They are bundled for local use. A workspace may reuse the downloaded runtime for subsequent builds.
 
-Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fixtures` to check actual Photoshop PSD and ABR files alongside the synthetic format and raster tests. The build, test, release, and archive workflow is in the [Development and Release Guide](docs/DEVELOPMENT-AND-RELEASE.md). See the [0.8.0 release notes](docs/Aanka-0.8.0-release-notes.md) for what changed.
+Run the app executable with `--self-test`. Add `--fixtures /absolute/path/to/fixtures` to check actual Photoshop PSD and ABR files alongside the synthetic format and raster tests. The build, test, release, and archive workflow is in the [Development and Release Guide](docs/DEVELOPMENT-AND-RELEASE.md). See the [0.8.1 release notes](docs/Aanka-0.8.1-release-notes.md) for what changed.
 
 ## Workspace
 

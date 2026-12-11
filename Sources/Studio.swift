@@ -711,32 +711,34 @@ struct Studio: View {
                 }.frame(width: 20).disabled(painting.activeLayer?.mask != nil)
             }
             if let layer = painting.activeLayer {
-                if layer.kind == .adjustment {
-                    Button("Edit " + (layer.adjustment?.kind.rawValue ?? "Adjustment") + "…") {
-                        actions.editAdjustment(layer)
-                    }.disabled(!painting.editable(layer))
-                } else {
-                    if layer.kind == .fill {
-                        Button("Edit Fill…") { actions.editFillLayer(layer) }.disabled(!painting.editable(layer))
+                HStack(spacing:6) {
+                    if layer.kind == .adjustment {
+                        Button("Edit Adjustment…") { actions.editAdjustment(layer) }.disabled(!painting.editable(layer))
+                    } else {
+                        Picker("Blend mode",selection:Binding(get:{ layer.blend },set:{
+                            painting.change(layer,\.blend,$0,action:"Set Blend Mode")
+                        })) {
+                            ForEach(LayerBlend.allCases.filter { $0 != .pass || layer.kind == .group },id:\.self) {
+                                Text($0.rawValue).tag($0)
+                            }
+                        }.labelsHidden().frame(minWidth:80,maxWidth:.infinity)
                     }
-                    Picker("Blend mode", selection: Binding(get: { layer.blend }, set: {
-                        painting.change(layer, \.blend, $0, action: "Set Blend Mode")
-                    })) {
-                        ForEach(LayerBlend.allCases.filter { $0 != .pass || layer.kind == .group }, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().frame(maxWidth: .infinity)
-                }
-                valueSlider("Opacity", value: Binding(get: { layer.opacity }, set: { painting.preview(layer, \.opacity, $0) }),
-                            range: 0...1, step: 0.01, display: "\(Int((layer.opacity * 100).rounded()))%") { editing in
-                    if editing { opacityStart = layer.opacity }
-                    else if let previous = opacityStart {
-                        painting.change(layer, \.opacity, layer.opacity, previous: previous, action: "Set Layer Opacity")
-                        opacityStart = nil
-                    }
-                }.id(layer.id)
+                    StudioValueTrack(label:"Layer Opacity",
+                        value:Binding(get:{ layer.opacity },set:{ painting.preview(layer,\.opacity,$0) }),
+                        range:0...1,step:0.01) { editing in
+                        if editing { opacityStart = layer.opacity }
+                        else if let previous = opacityStart {
+                            painting.change(layer,\.opacity,layer.opacity,previous:previous,action:"Set Layer Opacity")
+                            opacityStart = nil
+                        }
+                    }.frame(minWidth:40,maxWidth:100).id(layer.id)
+                    Text("\(Int((layer.opacity * 100).rounded()))%")
+                        .font(.system(size:10,design:.monospaced)).frame(width:32,alignment:.trailing)
+                }.controlSize(.mini)
                 layerOptionsBar(layer)
             }
             ScrollView {
-                LazyVStack(spacing: 4) {
+                LazyVStack(spacing: 0) {
                     layerRows
                 }
             }.frame(maxHeight: .infinity)
@@ -774,9 +776,10 @@ struct Studio: View {
                         .onTapGesture { painting.select(layer, mask: true); focusCanvas() }
                         .accessibilityLabel("Mask thumbnail")
                 }
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(layer.name).font(.system(size: 11, weight: selected ? .semibold : .regular)).lineLimit(1)
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
+                        Text("\(Int((layer.opacity * 100).rounded()))%  " + (layer.kind == .adjustment ? "Adjustment" : layer.blend.rawValue)).lineLimit(1)
                         if layer.kind == .adjustment {
                             Image(systemName:"circle.lefthalf.filled")
                         } else if layer.kind == .fill {
@@ -799,8 +802,9 @@ struct Studio: View {
                 icon(layer.locked ? "lock.fill" : "lock.open", layer.locked ? "Unlock \(layer.name)" : "Lock \(layer.name)") {
                     painting.change(layer, \.locked, !layer.locked, action: "Set Layer Lock")
                 }.frame(width: 19)
-            }.frame(height: 68)
-                .background(selected ? accent.opacity(0.16) : raised.opacity(0.42))
+            }.frame(height: 44)
+                .background(selected ? accent.opacity(0.23) : raised.opacity(0.42))
+                .overlay(alignment:.bottom) { Rectangle().fill(line).frame(height:1).allowsHitTesting(false) }
                 .onDrag { NSItemProvider(object: ("aanka.layer." + layer.id.uuidString) as NSString) }
                 .onDrop(of: [.plainText], isTargeted: nil) { providers in
                     guard let provider = providers.first else { return false }
@@ -1070,7 +1074,7 @@ private struct LayerThumbnail: View {
         Group {
             if let image { Image(decorative: image, scale: 2).resizable().interpolation(.medium) }
             else { Rectangle().fill(raised) }
-        }.frame(width: 48, height: 64)
+        }.frame(width: 40, height: 36)
             .overlay(Rectangle().strokeBorder(current ? accent : line, lineWidth: 1))
             .opacity(mask && !layer.maskEnabled ? 0.42 : 1)
             .task(id: painting.contentVersion) { image = painting.thumbnail(layer, mask: mask) }

@@ -60,6 +60,12 @@ void aanka_sample_dab(AankaDab dab, AankaBrushTip tip, int32_t left, int32_t top
                       size_t width, size_t height, double *coverage) {
     const auto map = dab.inverse;
     const bool uses_sample = tip.samples && tip.width > 0 && tip.height > 0;
+    const bool minified = uses_sample && std::max(tip.width, tip.height) > 4*dab.radius;
+    const double roundness = std::max(0.08, dab.roundness);
+    const double sx = 0.25 * (map.a * dab.cosine + map.b * dab.sine) / dab.radius;
+    const double sy = 0.25 * (map.b * dab.cosine - map.a * dab.sine) / (dab.radius * roundness);
+    const double tx = 0.25 * (map.c * dab.cosine + map.d * dab.sine) / dab.radius;
+    const double ty = 0.25 * (map.d * dab.cosine - map.c * dab.sine) / (dab.radius * roundness);
     for (size_t row = 0; row < height; ++row) {
         const double y = top + static_cast<double>(row) + 0.5;
         for (size_t column = 0; column < width; ++column) {
@@ -69,11 +75,14 @@ void aanka_sample_dab(AankaDab dab, AankaBrushTip tip, int32_t left, int32_t top
             const double dx = (mapped_x - dab.center.x) / dab.radius;
             const double dy = (mapped_y - dab.center.y) / dab.radius;
             const double local_x = dx * dab.cosine + dy * dab.sine;
-            const double local_y = (dy * dab.cosine - dx * dab.sine) / std::max(0.08, dab.roundness);
+            const double local_y = (dy * dab.cosine - dx * dab.sine) / roundness;
             if (dab.style == AANKA_DAB_SQUARE) {
                 coverage[row * width + column] = std::max(std::abs(local_x), std::abs(local_y)) <= 1 ? 1 : 0;
             } else if (uses_sample) {
-                coverage[row * width + column] = sampled(tip, local_x, local_y);
+                coverage[row * width + column] = minified ? 0.25 * (
+                    sampled(tip, local_x-sx-tx, local_y-sy-ty) + sampled(tip, local_x+sx-tx, local_y+sy-ty) +
+                    sampled(tip, local_x-sx+tx, local_y-sy+ty) + sampled(tip, local_x+sx+tx, local_y+sy+ty))
+                    : sampled(tip, local_x, local_y);
             } else {
                 coverage[row * width + column] = procedural(dab, std::hypot(local_x, local_y), mapped_x, mapped_y);
             }

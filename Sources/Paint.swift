@@ -578,6 +578,7 @@ final class BrushStroke {
     private let settings: BrushSettings
     private let profile: BrushProfile
     private let engine: any BrushEngine
+    private let alternateStamps: [ImportedBrush]
     private let eraser: Bool
     private let buildsPaint: Bool
     private var filter: StrokeFilter
@@ -631,6 +632,17 @@ final class BrushStroke {
         let kind: StrokeEngine = isEraser ? .eraser : isMask && design.engine == .smudge ? .pixel : design.engine
         engine = makeBrushEngine(kind)
         profile = design
+        if !settings.erasing, let primary = settings.stamp, let tips = primary.alternateTips {
+            alternateStamps = tips.filter { tip in
+                (1...2048).contains(tip.width) && (1...2048).contains(tip.height) && tip.pixels.count == tip.width*tip.height
+            }.map { tip in
+                ImportedBrush(name:primary.name,pack:primary.pack,diameter:primary.diameter,spacing:primary.spacing,
+                              angle:primary.angle,roundness:primary.roundness,flipX:primary.flipX,flipY:primary.flipY,
+                              width:tip.width,height:tip.height,samples:tip.pixels.map { UInt16(255-$0)*257 })
+            }
+        } else {
+            alternateStamps = []
+        }
         buildsPaint = !isEraser && (design.buildUp || kind.buildsPaint)
         filter = StrokeFilter(start: start)
         let offset = painting.absoluteOffset(layer)
@@ -960,8 +972,10 @@ final class BrushStroke {
         let nominalGap = max(0.22,2*radius*defaultInterval)
         let densityScale = compensate ? min(4,max(0.1,nextSpacing/nominalGap)) : 1
         let grainAngle = (profile.grainAngle ?? 0) * .pi/180
+        let tipIndex = Int(sequence % UInt64(alternateStamps.count+1))
+        let stamp = tipIndex == 0 ? activeStamp : alternateStamps[tipIndex-1]
         let footprint = DabFootprint(center:center,radius:width,cosine:cos(geometry.angle),sine:sin(geometry.angle),roundness:geometry.roundness,
-            feather:brushUnit(profile.hardness),profile:profile,tip:settings.tip,stamp:activeStamp,sequence:sequence,
+            feather:brushUnit(profile.hardness),profile:profile,tip:settings.tip,stamp:stamp,sequence:sequence,
             spread:engine.kind == .watercolor ? 1.28 : 1,grainCosine:cos(grainAngle),grainSine:sin(grainAngle),
             connections:Array(links),particles:particles,bristles:bristles)
         if engine.kind == .sketch {
@@ -1020,6 +1034,9 @@ final class BrushStroke {
         let strength = settings.opacity * pressureOpacity * brushUnit(profile.flow) * value(.flow) * tipDensity * timeScale * sqrt(pressureTaper)
         let grainStrength = brushUnit(profile.grainStrength) * value(.texture)
         let textured = profile.hasGrain
+        let strokeOpacity = brushUnit(settings.opacity)
+        let limitsBuildUp = buildsPaint && !isMask && !layer.alphaLocked && strokeOpacity < 1 &&
+            ![.smudge,.watercolor,.impasto].contains(engine.kind) && (profile.paintBlend ?? .normal) == .normal
         let alphaLock = layer.alphaLocked && !isMask
         if alphaLock && eraser { return }
         let cap = brushUnit(profile.dabCap)
@@ -1044,13 +1061,13 @@ final class BrushStroke {
         var centered = SIMD4<Float>.zero
         if smudging {
             if profile.smudgeMode == .dull {
-                centered = ColorSmudgeEngine.pickup(at:center,radius:radius*profile.pickupRadius,sample:source)
+                centered = ColorSmudgeEngine.pickup(at:center,radius:radius*profile.pickupRadius,pigment:true,sample:source)
             } else {
                 let along = CGPoint(x:center.x-heading.dx*radius*smudgeLength,y:center.y-heading.dy*radius*smudgeLength)
-                centered = ColorSmudgeEngine.pickup(at:along,radius:radius*profile.pickupRadius,sample:source)
+                centered = ColorSmudgeEngine.pickup(at:along,radius:radius*profile.pickupRadius,pigment:true,sample:source)
             }
             let carry = Float(smudgeLength*(profile.smudgeMode == .smear ? 0.84 : 0.37))
-            centered = centered*(1-carry)+(loadedColors[lane] ?? centered)*carry
+            centered = mixBrushPigment(centered,loadedColors[lane] ?? centered,carry)
             loadedColors[lane] = centered
         } else if water || raised {
             let reach = water ? 0.48+wet*0.44 : 0.45
@@ -1072,7 +1089,7 @@ final class BrushStroke {
                 if eraser && !isMask && current == nil { continue }
                 let original = before[key]?.value ?? (before[key] == nil ? current : nil)
                 var tile = current ?? blankTile()
-                var peak = buildsPaint ? [] : coverage.removeValue(forKey:key) ?? [UInt16](repeating:0,count:tileSize*tileSize)
+                var peak = buildsPaint && !limitsBuildUp ? [] : coverage.removeValue(forKey:key) ?? [UInt16](repeating:0,count:tileSize*tileSize)
                 var dirty = false
                 let left = max(x0,tx*tileSize), top = max(y0,ty*tileSize)
                 let right = min(x1,(tx+1)*tileSize-1), bottom = min(y1,(ty+1)*tileSize-1)
@@ -1109,7 +1126,14 @@ final class BrushStroke {
                         let paint = eraser || isMask ? 1 : density+(amount-density)*covered
                         let dabAlpha = min(cap,brushUnit(edge*strength*paint))
                         let adjusted = densityScale == 1 ? dabAlpha : min(cap,1-pow(1-dabAlpha,densityScale))
-                        let alpha = UInt16(clamping:Int((adjusted*allowed*65535).rounded()))
+                        var alpha = UInt16(clamping:Int((adjusted*allowed*65535).rounded()))
+                        if limitsBuildUp && strokeOpacity > 0 {
+                            let previous = Double(peak[index])/65535
+                            let step = min(1,adjusted*allowed/strokeOpacity)*max(0,strokeOpacity-previous)
+                            let next = UInt16(clamping:Int(((previous+step)*65535).rounded()))
+                            alpha = UInt16(clamping:Int((Double(next-peak[index])/max(0.00001,1-previous)).rounded()))
+                            peak[index] = next
+                        }
                         if alpha == 0 || (!buildsPaint && alpha <= peak[index]) { continue }
                         if !buildsPaint { peak[index] = alpha }
                         if isMask {
@@ -1121,9 +1145,9 @@ final class BrushStroke {
                                 let samplePosition = CGPoint(x:point.x-heading.dx*reach,y:point.y-heading.dy*reach)
                                 let local = source(samplePosition)
                                 let weight = Float(smudgeLength*0.79)
-                                picked = local*weight+centered*(1-weight)
+                                picked = mixBrushPigment(centered,local,weight)
                             }
-                            let mixed = picked*(1-colorRate)+foreground*colorRate
+                            let mixed = mixBrushPigment(picked,foreground,colorRate)
                             let laid = mixed*Float(alpha)
                             guard laid.w > 0.01 else { continue }
                             let old = SIMD4(Float(base?.channel(offset) ?? 0),Float(base?.channel(offset+1) ?? 0),
@@ -1179,9 +1203,9 @@ final class BrushStroke {
                 if dirty {
                     if before[key] == nil { before[key] = Snapshot(original) }
                     changed.insert(key)
-                    if !buildsPaint { coverage[key] = peak }
+                    if !buildsPaint || limitsBuildUp { coverage[key] = peak }
                     set(key,value:tile)
-                } else if !buildsPaint && before[key] != nil { coverage[key] = peak }
+                } else if (!buildsPaint || limitsBuildUp) && before[key] != nil { coverage[key] = peak }
             }
         }
     }

@@ -40,3 +40,45 @@ void aanka_render_gradient(AankaGradient gradient, int32_t x, int32_t y,
         }
     }
 }
+
+namespace {
+struct Triplet { float x, y, z; };
+
+// Convert to and from red, yellow, and blue paint primaries. Keep the
+// common neutral component so mixing identical colors is lossless.
+Triplet paint_coordinates(Triplet color, bool to_rgb) {
+    const float white = std::min({color.x, color.y, color.z});
+    color = {color.x-white, color.y-white, color.z-white};
+    const float high = std::max({color.x, color.y, color.z});
+    const float shared = std::min(to_rgb ? color.z : color.x, color.y);
+    color.y -= shared;
+    if (to_rgb) {
+        color.z -= shared;
+        if (color.z > 0 && shared > 0) color.z *= 2;
+        color.x += color.y;
+        color.y += shared * (color.z > 0 ? 2 : 1);
+    } else {
+        color.x -= shared;
+        if (color.z > 0 && color.y > 0) { color.z *= 0.5f; color.y *= 0.5f; }
+        color.z += color.y;
+        color.y += shared;
+    }
+    const float peak = std::max({color.x, color.y, color.z});
+    const float scale = peak > 0 ? high/peak : 1;
+    return {color.x*scale+white,color.y*scale+white,color.z*scale+white};
+}
+} // namespace
+
+AankaRGBA aanka_mix_pigment(AankaRGBA first, AankaRGBA second, float amount) {
+    if (amount <= 0) return first;
+    if (amount >= 1) return second;
+    const float a = first.a * (1-amount), b = second.a * amount;
+    const float alpha = a+b;
+    if (alpha <= 0) return {};
+    if (a <= 0) return {second.r*amount,second.g*amount,second.b*amount,alpha};
+    if (b <= 0) return {first.r*(1-amount),first.g*(1-amount),first.b*(1-amount),alpha};
+    const auto x = paint_coordinates({first.r/first.a,first.g/first.a,first.b/first.a},false);
+    const auto y = paint_coordinates({second.r/second.a,second.g/second.a,second.b/second.a},false);
+    const auto result = paint_coordinates({(x.x*a+y.x*b)/alpha,(x.y*a+y.y*b)/alpha,(x.z*a+y.z*b)/alpha},true);
+    return {result.x*alpha,result.y*alpha,result.z*alpha,alpha};
+}

@@ -7,9 +7,11 @@ struct ImportedBrush: Identifiable, Codable {
     var diameter: Double
     var spacing: Double
     var angle: Double
+    var sourceKey: String?
     var roundness: Double?
     var flipX: Bool?
     var flipY: Bool?
+    var alternateTips: [GrainImage]?
     var design: BrushProfile?
     var presetOpacity: Double?
     var usesProceduralTip: Bool?
@@ -54,20 +56,32 @@ struct ImportedBrush: Identifiable, Codable {
 
 enum BrushLibrary {
     private static var library: URL {
-        URL.applicationSupportDirectory.appendingPathComponent("Aanka/Brush Library.json")
+        URL.applicationSupportDirectory.appendingPathComponent("Aanka/Brush Library.lzfse")
     }
 
     static func load() -> [ImportedBrush] {
-        guard let data = try? Data(contentsOf: library),
-              let brushes = try? JSONDecoder().decode([ImportedBrush].self, from: data) else { return [] }
-        return brushes.filter {
+        let decoder = JSONDecoder()
+        let compressed = try? NSData(contentsOf:library,options:.mappedIfSafe).decompressed(using:.lzfse)
+        let brushes = compressed.flatMap { try? decoder.decode([ImportedBrush].self,from:$0 as Data) }
+        let legacy = library.deletingPathExtension().appendingPathExtension("json")
+        let stored = brushes ?? (try? decoder.decode([ImportedBrush].self,from:Data(contentsOf:legacy))) ?? []
+        return stored.filter {
             (1...2048).contains($0.width) && (1...2048).contains($0.height) && $0.samples.count == $0.width * $0.height
+        }
+    }
+
+    static func newInstalledBrushes(_ incoming: [ImportedBrush],existing: [ImportedBrush]) -> [ImportedBrush] {
+        var found = Set(existing.compactMap(\.sourceKey))
+        return incoming.filter { brush in
+            guard let key = brush.sourceKey else { return false }
+            return found.insert(key).inserted
         }
     }
 
     static func save(_ brushes: [ImportedBrush]) throws {
         try FileManager.default.createDirectory(at: library.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(brushes).write(to: library, options: .atomic)
+        let data = try JSONEncoder().encode(brushes) as NSData
+        try (data.compressed(using:.lzfse) as Data).write(to:library,options:.atomic)
     }
 }
 
@@ -384,7 +398,9 @@ enum ABRReader {
             guard let descriptor = settings[key]?.records.first else { return }
             let raw = descriptor["bVTy"]?.double ?? 0
             let mode = (0...100).contains(raw) ? Int(raw) : -1
-            let minimum = brushUnit((descriptor["Mnm "]?.double ?? 0)/100)
+            let outerMinimum = target == .size ? settings["minimumDiameter"]?.double :
+                target == .roundness ? settings["minimumRoundness"]?.double : nil
+            let minimum = brushUnit((descriptor["Mnm "]?.double ?? outerMinimum ?? 0)/100)
             let jitter = brushUnit((descriptor["jitter"]?.double ?? 0)/100)
             let input: BrushInput
             switch mode {
@@ -413,7 +429,13 @@ enum ABRReader {
         }
         if settings["useScatter"]?.bool == true {
             let spread = settings["scatterDynamics"]?.records.first?["jitter"]?.double ?? 0
-            profile.scatter = brushUnit(spread/400)
+            profile.scatter = brushUnit(spread/100)
+            profile.scatterFollowsStroke = true
+            if settings["bothAxes"]?.bool != true {
+                profile.scatter = 0
+                profile.setControl(.scatterY,DynamicControl(input:.random,
+                    minimum:brushUnit(spread/100),maximum:brushUnit(spread/100)))
+            }
             if let count = settings["countDynamics"]?.records.first?["jitter"]?.double, count > 0 { unhandled = true }
         }
         if let dual = settings["dualBrush"]?.records.first, dual["useDualBrush"]?.bool == true {

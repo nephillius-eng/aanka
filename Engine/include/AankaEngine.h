@@ -94,6 +94,7 @@ typedef struct {
 AankaRGBA aanka_gradient_sample(AankaGradient gradient, double x, double y);
 void aanka_render_gradient(AankaGradient gradient, int32_t x, int32_t y,
                            size_t width, size_t height, AankaRGBA *pixels);
+AankaRGBA aanka_mix_pigment(AankaRGBA first, AankaRGBA second, float amount);
 AankaRGBA16 aanka_paint_pixel(AankaRGBA16 under, AankaRGBA color, float opacity, bool alpha_lock);
 
 #define AANKA_DAB_CRISP 0
