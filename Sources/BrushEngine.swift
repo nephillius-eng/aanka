@@ -77,6 +77,7 @@ enum BrushInput: String, CaseIterable, Codable, Identifiable {
 enum DynamicTarget: String, CaseIterable, Codable, Identifiable {
     case size = "Size", rotation = "Rotation", roundness = "Roundness", scatterX = "Scatter X", scatterY = "Scatter Y"
     case opacity = "Opacity", flow = "Flow", mixing = "Color Mix", texture = "Texture Strength"
+    case dabDensity = "Tip Density", spacing = "Spacing"
     var id: Self { self }
     var neutral: Double {
         switch self {
@@ -202,6 +203,10 @@ struct BrushProfile: Codable, Equatable {
     var hardness: Double = 1
     var spacing: Double = 0
     var continuousSpacing: Bool?
+    var spacingFollowsTip: Bool?
+    var dabDensity: Double?
+    var compensateDabDensity: Bool?
+    var scatterFollowsStroke: Bool?
     var fillsStrokeGaps: Bool { continuousSpacing ?? (engine != .spray && engine != .hatching) }
     var angle: Double = 0
     var roundness: Double = 1
@@ -225,6 +230,9 @@ struct BrushProfile: Codable, Equatable {
     var endTaper: Double?
     var smudgeMode: SmudgeMode = .smear
     var smudgeLength: Double = 0.65
+    var smudgePickupRadius: Double?
+    var smudgePreserveAlpha: Bool?
+    var pickupRadius: Double { smudgePickupRadius ?? (smudgeMode == .dull ? 1 : 0.42) }
     var colorRate: Double = 0
     var sampleMerged = false
     var mediaDensity: Double = 0.5
@@ -275,6 +283,10 @@ struct BrushProfile: Codable, Equatable {
         default: break
         }
         return profile
+    }
+
+    var supportsDensityCompensation: Bool {
+        (buildUp || engine.buildsPaint) && engine != .eraser && engine != .airbrush && engine != .watercolor
     }
 
     func control(_ target: DynamicTarget) -> DynamicControl { dynamics[target] ?? DynamicControl() }
@@ -381,6 +393,17 @@ struct DabDynamics {
     var tiltStrength: Double { brushUnit(hypot(tilt.dx, tilt.dy)) }
     var angle: Double { atan2(direction.dy,direction.dx) }
     var tiltAngle: Double { atan2(tilt.dy,tilt.dx) }
+
+    func offset(for vector: CGVector, followingStroke: Bool) -> CGVector {
+        guard followingStroke else { return vector }
+        return CGVector(dx:vector.dx*direction.dx-vector.dy*direction.dy,
+                        dy:vector.dx*direction.dy+vector.dy*direction.dx)
+    }
+
+    static func tipSpacingScale(angle: Double, along heading: Double, roundness: Double) -> Double {
+        let relative = heading-angle
+        return 1/hypot(cos(relative),sin(relative)/max(0.08,min(1,roundness)))
+    }
 
     func response(_ target: DynamicTarget, _ profile: BrushProfile) -> Double {
         let control = profile.control(target)

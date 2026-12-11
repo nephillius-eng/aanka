@@ -18,6 +18,7 @@ if CommandLine.arguments.contains("--self-test") {
         try runDesktopWorkflowChecks()
         try runLiveMediaChecks()
         try runCompactToolChecks()
+        try runBrushSpacingAndDensityChecks()
         try runSymmetryChecks()
         print("Aanka self-test passed")
     } catch {

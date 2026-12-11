@@ -76,7 +76,15 @@ struct BrushSettingsPanel: View {
                     VStack(alignment:.leading,spacing:4) {
                         slider("Hardness", profile.hardness)
                         slider("Roundness", profile.roundness, range:0.08...1,curve:curveAction(.roundness,scroll))
+                        slider("Tip Density", Binding(get:{ workspace.activeBrushProfile.dabDensity ?? 1 },
+                                                       set:{ workspace.activeBrushProfile.dabDensity = $0 }),
+                               curve:curveAction(.dabDensity,scroll))
                         slider("Dab Opacity Cap", profile.dabCap)
+                        if workspace.activeBrushProfile.supportsDensityCompensation {
+                            Toggle("Density by Spacing",isOn:Binding(get:{ workspace.activeBrushProfile.compensateDabDensity == true },
+                                set:{ workspace.activeBrushProfile.compensateDabDensity = $0 })).toggleStyle(.checkbox)
+                                .help("Reduce buildup from tightly spaced dabs and balance it at wider spacing")
+                        }
                         if workspace.tool != .eraser {
                             slider("Amount of Paint", profile.amount)
                             slider("Paint Density", profile.density)
@@ -93,11 +101,18 @@ struct BrushSettingsPanel: View {
                             ForEach(StabilizerKind.allCases) { Text($0.rawValue).tag($0) }
                         }
                         slider("Pressure Smoothing", profile.pressureSmoothing)
-                        slider("Spacing", profile.spacing, range:0...1.5).help("Set to 0 for automatic spacing")
+                        slider("Spacing", profile.spacing, range:0...1.5,curve:curveAction(.spacing,scroll))
+                            .help("Use 0 for the preset’s spacing. The curve scales spacing from 10% to 200%.")
+                        Toggle("Fit Spacing to Tip",isOn:Binding(get:{ workspace.activeBrushProfile.spacingFollowsTip == true },
+                            set:{ workspace.activeBrushProfile.spacingFollowsTip = $0 })).toggleStyle(.checkbox)
+                            .help("Space angled or narrow tips according to their width along the stroke")
                         Toggle("Continuous Spacing",isOn:Binding(get:{ workspace.activeBrushProfile.fillsStrokeGaps },
                             set:{ workspace.activeBrushProfile.continuousSpacing = $0 })).toggleStyle(.checkbox)
                             .help("Keep dabs close on narrow or lightly pressed strokes")
                         slider("Scatter", profile.scatter)
+                        Toggle("Follow Stroke Direction",isOn:Binding(get:{ workspace.activeBrushProfile.scatterFollowsStroke == true },
+                            set:{ workspace.activeBrushProfile.scatterFollowsStroke = $0 })).toggleStyle(.checkbox)
+                            .help("Use Scatter X along the stroke and Scatter Y across it")
                         slider("Start Taper", Binding(get:{ workspace.activeBrushProfile.startTaper ?? 0 },
                                                       set:{ workspace.activeBrushProfile.startTaper = $0 }))
                         slider("End Taper", Binding(get:{ workspace.activeBrushProfile.endTaper ?? 0 },
@@ -171,7 +186,12 @@ struct BrushSettingsPanel: View {
                         menu("Pickup", selection:profile.smudgeMode) { ForEach(SmudgeMode.allCases) { Text($0.rawValue).tag($0) } }
                         Toggle("Sample Merged Layers", isOn:profile.sampleMerged).toggleStyle(.checkbox)
                         slider("Smudge Length", profile.smudgeLength)
-                        slider("Foreground Color Rate", profile.colorRate)
+                        slider("Pickup Radius", Binding(get:{ workspace.activeBrushProfile.pickupRadius },
+                                                         set:{ workspace.activeBrushProfile.smudgePickupRadius = $0 }),range:0.1...1.5)
+                        Toggle("Preserve Layer Alpha",isOn:Binding(get:{ workspace.activeBrushProfile.smudgePreserveAlpha == true },
+                            set:{ workspace.activeBrushProfile.smudgePreserveAlpha = $0 })).toggleStyle(.checkbox)
+                            .help("Mix colors without extending the existing paint into transparent pixels")
+                        slider("Color Rate", profile.colorRate)
                     } else if kind == .watercolor {
                         slider("Water",water(\.water))
                         slider("Pigment Load",water(\.pigment))

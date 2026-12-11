@@ -1214,3 +1214,106 @@ func runCompactToolChecks() throws {
     workspace.tool = .brush
     try check(workspace.liveBrushSample == brushBefore,"The paint preset survives switching to eraser")
 }
+
+func runBrushSpacingAndDensityChecks() throws {
+    func check(_ condition: Bool,_ message: String) throws {
+        if !condition { throw TestFailure(description:message) }
+    }
+    func alpha(_ layer: PaintLayer,_ x: Int,_ y: Int) -> UInt16 {
+        let address = tileAddress(x,y)
+        return layer.tiles[address.key]?.channel(address.index+3) ?? 0
+    }
+    func stroke(_ profile: BrushProfile, diameter: Double = 24, pressure: Double = 1,
+                vertical: Bool = false) -> PaintLayer {
+        let painting = Painting()
+        let layer = PaintLayer("Engine check")
+        painting.reset(width:176,height:176,layers:[layer],url:nil,clean:true,depth:16)
+        let start = CGPoint(x:24.5,y:24.5)
+        let end = vertical ? CGPoint(x:24.5,y:150.5) : CGPoint(x:150.5,y:24.5)
+        let stroke = BrushStroke(painting:painting,layer:layer,
+            settings:BrushSettings(tip:.ink,pigment:Pigment(0x295759),diameter:diameter,opacity:1,smoothing:0,erasing:false,profile:profile),
+            start:PenSample(point:start,pressure:pressure))
+        stroke.advance(to:PenSample(point:end,pressure:pressure),final:true)
+        stroke.finish()
+        return layer
+    }
+
+    var profile = BrushProfile()
+    profile.basicPressure = false
+    profile.roundness = 0.12
+    profile.spacing = 0.8
+    profile.spacingFollowsTip = true
+    let narrow = stroke(profile,vertical:true)
+    try check((26...148).allSatisfy { alpha(narrow,24,$0) > 0 },"Tip-aware spacing closes gaps across the thin axis")
+    try check(DabDynamics.tipSpacingScale(angle:0,along:0,roundness:0.12) == 1 &&
+              abs(DabDynamics.tipSpacingScale(angle:0,along:.pi/2,roundness:0.12)-0.12)<0.001,
+              "Dab spacing uses the width of the rotated tip along the stroke")
+
+    profile.roundness = 1
+    profile.spacing = 1.4
+    profile.spacingFollowsTip = false
+    profile.continuousSpacing = false
+    profile.setControl(.spacing,DynamicControl(input:.pressure))
+    let low = stroke(profile,diameter:12,pressure:0.2), high = stroke(profile,diameter:12)
+    try check((30...143).allSatisfy { alpha(low,$0,24) > 0 } &&
+              (30...143).contains { alpha(high,$0,24) == 0 },"Spacing dynamics change dab separation")
+
+    profile.spacing = 0.16
+    profile.setControl(.spacing,DynamicControl())
+    profile.setControl(.dabDensity,DynamicControl(input:.pressure))
+    let pale = stroke(profile,pressure:0.25), opaque = stroke(profile)
+    try check(abs(Int(alpha(pale,80,24))-16384) < 2 &&
+              alpha(opaque,80,24) == 65535,"Tip density changes opacity independently of size")
+
+    profile.setControl(.dabDensity,DynamicControl())
+    profile.buildUp = true
+    profile.dabDensity = 0.15
+    profile.spacing = 0.05
+    let dense = stroke(profile)
+    profile.spacing = 0.20
+    let sparse = stroke(profile)
+    profile.compensateDabDensity = true
+    let sparseBalanced = stroke(profile)
+    profile.spacing = 0.05
+    let denseBalanced = stroke(profile)
+    func totalAlpha(_ layer: PaintLayer) -> Int { (42...127).reduce(0) { $0 + Int(alpha(layer,$1,24)) } }
+    try check(abs(totalAlpha(denseBalanced)-totalAlpha(sparseBalanced)) < abs(totalAlpha(dense)-totalAlpha(sparse))/3,
+              "Density compensation reduces spacing-dependent buildup")
+
+    let motion = DabDynamics(sequence:0,pressure:1,tilt:.zero,velocity:0,direction:CGVector(dx:0,dy:1))
+    let scatter = CGVector(dx:2,dy:5)
+    try check(motion.offset(for:scatter,followingStroke:true) == CGVector(dx:-5,dy:2) &&
+              motion.offset(for:scatter,followingStroke:false) == scatter,"Scatter can follow the local stroke axes")
+
+    profile.scatterFollowsStroke = true
+    profile.smudgePickupRadius = 0.7
+    profile.smudgePreserveAlpha = true
+    let encoded = try JSONEncoder().encode(profile)
+    let decoded = try JSONDecoder().decode(BrushProfile.self,from:encoded)
+    try check(decoded == profile,"New engine controls persist with the preset")
+
+    func smudge(preserveAlpha: Bool, mode: SmudgeMode = .smear, pickup: Double = 0.8) -> PaintLayer {
+        let painting = Painting()
+        let layer = PaintLayer("Smudge")
+        painting.reset(width:176,height:60,layers:[layer],url:nil,clean:true,depth:16)
+        painting.paintFigure(.rectangle,from:CGPoint(x:12,y:10),to:CGPoint(x:50,y:50),weight:1,filled:true,
+                             color:Pigment(0x234567),opacity:0.5)
+        var design = BrushProfile.standard(.smudge)
+        design.smudgeMode = mode
+        design.smudgePickupRadius = pickup
+        design.smudgePreserveAlpha = preserveAlpha
+        let stroke = BrushStroke(painting:painting,layer:layer,
+            settings:BrushSettings(tip:.ink,pigment:Pigment(0x234567),diameter:26,opacity:1,smoothing:0,erasing:false,profile:design),
+            start:PenSample(point:CGPoint(x:34.5,y:28.5),pressure:1))
+        stroke.advance(to:PenSample(point:CGPoint(x:90.5,y:28.5),pressure:1),final:true)
+        stroke.finish()
+        return layer
+    }
+    let protected = smudge(preserveAlpha:true), spread = smudge(preserveAlpha:false)
+    try check(alpha(protected,49,28) == 32768 && alpha(protected,53,28) == 0 && alpha(spread,53,28)>0,
+              "Preserve Layer Alpha keeps the coverage of partially transparent paint fixed")
+    let narrowPickup = smudge(preserveAlpha:false,mode:.dull,pickup:0.1)
+    let widePickup = smudge(preserveAlpha:false,mode:.dull,pickup:1.4)
+    try check((42...66).contains { alpha(narrowPickup,$0,28) != alpha(widePickup,$0,28) },
+              "Pickup radius changes the sampled area in Dulling mode")
+}
